@@ -25,7 +25,7 @@ MeasurementPlanner::MeasurementPlanner(
     std::size_t identification_bytes,
     MeasurementDaqCapabilities daq_capabilities, bool dto_counter,
     std::size_t counter_header_bytes, DaqPackedMode packed_mode,
-    std::uint16_t packed_sample_count)
+    std::uint16_t packed_sample_count, std::uint16_t min_daq)
     : m_database_(database),
       m_max_dto_(max_dto),
       m_ag_bytes_(AgToBytes(address_granularity)),
@@ -35,7 +35,8 @@ MeasurementPlanner::MeasurementPlanner(
       m_dto_counter_(dto_counter),
       m_counter_header_bytes_(counter_header_bytes),
       m_packed_mode_(packed_mode),
-      m_packed_sample_count_(packed_sample_count) {}
+      m_packed_sample_count_(packed_sample_count),
+      m_min_daq_(min_daq) {}
 
 MeasurementPlanner::~MeasurementPlanner() = default;
 
@@ -252,7 +253,10 @@ MeasurementResult<MeasurementPlan> MeasurementPlanner::Build(
     };
     Active cur;
     bool has_active = false;
-    std::uint16_t daq_list_counter = 0;
+    // 批次 F2：编号起点是 Slave 声明的 MIN_DAQ（此前写死 0，导致 MIN_DAQ>0
+    // 的 Slave 一定被 ConfigureDaqListsDynamic 的 [MIN_DAQ, MIN_DAQ+n-1]
+    // 闸门拒绝）。规范：可配置列表编号区间为 [MIN_DAQ, MAX_DAQ-1]。
+    std::uint16_t daq_list_counter = m_min_daq_;
 
     // 关闭当前 ODT：把 packed 采样步长回填到本 ODT 的所有路由。
     // element-grouped 的步长是各 Entry 自身宽度；event-grouped 的步长是
@@ -295,7 +299,8 @@ MeasurementResult<MeasurementPlan> MeasurementPlanner::Build(
             }
             cur = Active{};
             cur.event_channel = row.info.event_channel;
-            // 序号从 0..N-1（ConfigureDaqListsDynamic 硬门槛）
+            // 序号从 MIN_DAQ..MIN_DAQ+N-1（ConfigureDaqListsDynamic 硬门槛，
+            // 规范可配置编号区间；批次 F2）
             cur.spec.daq_list = daq_list_counter++;
             cur.spec.event_channel = row.info.event_channel;
             cur.spec.prescaler = 1;

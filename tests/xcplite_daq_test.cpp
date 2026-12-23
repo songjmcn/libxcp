@@ -31,7 +31,7 @@
  *
  * v0.9：信封切分统一走核心 DtoEnvelopeDecoder（A2L-free），不再保留测试专用
  * 手工拆包（原 SplitEnvelope 已删除）；(WORD, aligned) + 首 ODT 才带时间戳的
- * XCPlite 实然（D13）经 DtoFrameLayout::timestamp_relative_first_only 表达。
+ * XCPlite 实然（D13）经 DtoFrameLayout::timestamp_first_odt_only 表达。
  * 每用例独立 Slave 进程（夹具 SetUp/TearDown），流污染不跨用例。
  */
 
@@ -141,7 +141,7 @@ bool BytesPrefixEq(BytesView payload, BytesView want) {
 ///          [PID(relODT)][FILL][DAQ(WORD)] 识别字段 4 字节。
 ///          XCPlite 的 FILL 恰好取 0xAA，但 FILL 取值由规范留白、不参与判定。
 ///          4 字节 LE 时间戳只随**本事件首 ODT 帧**出现
-///          （timestamp_relative_first_only=true，v0.9 解码器新增表达）。
+///          （timestamp_first_odt_only=true，v0.9 解码器新增表达）。
 DtoFrameLayout MakeXcpliteEnvelopeLayout() {
     DtoFrameLayout layout;
     layout.identification_field_type =
@@ -150,7 +150,7 @@ DtoFrameLayout MakeXcpliteEnvelopeLayout() {
     layout.counter_enabled = false;
     layout.timestamp_enabled = true;
     layout.timestamp_size_bits = 32U;
-    layout.timestamp_relative_first_only = true;
+    layout.timestamp_first_odt_only = true;
     layout.header_bytes = 4U;
     return layout;
 }

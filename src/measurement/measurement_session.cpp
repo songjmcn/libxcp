@@ -137,8 +137,9 @@ void MeasurementSession::SetTimestampEnabled(bool enabled) {
 }
 
 void MeasurementSession::SetTimestampFirstOdtOnly(bool first_only) {
-    // v0.9：部分 Slave（XCPlite D13）只在事件首 ODT 帧附时间戳段。
-    // 开关式取证注入（默认关=每帧带），运行中禁改（与 SetTimestampUnit 同律）。
+    // 规范 L2534：时间戳只随每采样周期首 ODT 帧（Absolute 同样适用）。
+    // 默认 true 与规范一致；false 为每帧带时间戳的旧口径逃生门。
+    // 运行中禁改（与 SetTimestampUnit 同律）。
     if (Running()) {
         ThrowState("MeasurementSession::SetTimestampFirstOdtOnly 运行中禁止");
     }
@@ -247,12 +248,25 @@ void MeasurementSession::Prepare() {
          !IdentificationFieldMergesCounter(m_id_field_type_))
             ? 1U
             : 0U;
+    // 批次 F2：可配置 DAQ List 的编号从 MIN_DAQ 起（规范：可配置区间为
+    // [MIN_DAQ, MAX_DAQ-1]）。此前规划器写死从 0 编号，MIN_DAQ>0 的 Slave
+    // 会被 ConfigureDaqListsDynamic 的编号闸门必然拒绝。
+    //
+    // 未取证（Slave 回 ERR_CMD_UNKNOWN）时按 0 保守处理，与
+    // ConfigureDaqListsDynamic 的 F-05 口径一致——两边都不猜，且随后那条
+    // 通路仍会因缺 DYNAMIC 声明而明确拒绝（UnsupportedFeature）。
+    const std::optional<GetDaqProcessorInfoResponse> processor =
+        master.QueryDaqProcessorInfo();
+    const std::uint16_t min_daq =
+        processor.has_value() ? static_cast<std::uint16_t>(processor->min_daq)
+                              : 0U;
+    m_min_daq_ = min_daq;
     MeasurementPlanner planner(m_database_, m_max_dto_,
                                params.connect.address_granularity,
                                m_timestamp_bytes_, m_id_field_bytes_,
                                m_daq_entry_capabilities_,
                                m_dto_counter_enabled_, counter_header_bytes,
-                               m_packed_mode_, m_packed_sample_count_);
+                               m_packed_mode_, m_packed_sample_count_, min_daq);
     const MeasurementResult<MeasurementPlan> plan = planner.Build(names);
     if (!plan.HasValue()) {
         // v0.6 硬化：按错误码映射异常类别上抛（不再统一 InvalidArgument）
@@ -260,10 +274,19 @@ void MeasurementSession::Prepare() {
         throw XcpException(CategoryOf(err.code), err.message);
     }
 
+    // Absolute 识别字段的 byte0 本身就是 PID（绝对 ODT 号），跨列表时 PID
+    // 区间会重叠、无法从帧内反推归属，故只放行单个 DAQ List。编号放宽为
+    // 「等于 MIN_DAQ」而非写死 0（D4：MIN_DAQ>0 的 Slave 同样合法）。
     if (m_id_field_type_ == IdentificationFieldType::Absolute &&
         (plan.Value().daq_lists.size() != 1U ||
-         plan.Value().daq_lists.front().daq_list != 0U)) {
-        ThrowInvalid("Absolute PID DTO 当前仅支持单个 DAQ List（DAQ_LIST 0）");
+         plan.Value().daq_lists.front().daq_list != min_daq)) {
+        // 文案含运行时数值，故直接构造异常（ThrowInvalid 仅收 const char*）
+        throw XcpException(ErrorCategory::InvalidArgument,
+                           "Absolute PID DTO 当前仅支持单个 DAQ List，且其编号"
+                           "须为 MIN_DAQ（" + std::to_string(min_daq) +
+                               "），实际规划 " +
+                               std::to_string(plan.Value().daq_lists.size()) +
+                               " 个列表");
     }
     master.ConfigureDaqListsDynamic(plan.Value().daq_lists, m_id_field_bytes_);
 
@@ -421,7 +444,9 @@ void MeasurementSession::Start(MeasurementCallback callback) {
 
     try {
         if (m_id_field_type_ == IdentificationFieldType::Absolute) {
-            m_first_pid_ = m_master_->StartDaqList(0U);
+            // 起始列表号取规划结果，而非写死 0：MIN_DAQ>0 时列表编号
+            // 从 MIN_DAQ 起（F2），写死 0 会去启动一个未配置的列表。
+            m_first_pid_ = m_master_->StartDaqList(m_routes_.front().first);
             if (static_cast<std::size_t>(m_first_pid_) +
                     m_routes_.front().second.size() > 256U) {
                 throw XcpException(
@@ -516,9 +541,15 @@ void MeasurementSession::WorkerLoop() {
     // 绝不能把时间戳再计入（否则重复扣字节，帧被误判过短）。
     DtoFrameLayout layout;
     layout.identification_field_type = m_id_field_type_;
+    // first_odt 只作 ODT 号换算基准；first_pid 才是首 ODT 判定依据
+    // （批次18 P1-3 拆分）。Absolute 模式两者同值（都来自 START 返回的
+    // FIRST_PID），但语义不同，必须分别赋值。
     layout.first_odt = m_id_field_type_ == IdentificationFieldType::Absolute
                            ? m_first_pid_
                            : 0U;
+    if (m_id_field_type_ == IdentificationFieldType::Absolute) {
+        layout.first_pid = m_first_pid_;
+    }
     // B2：计数器位只来自 Prepare 的回读确认（m_counter_active_），
     // 绝不按“配置请求了”就假定生效——错 1 字节即整帧净荷错位。
     layout.counter_enabled = m_counter_active_;
@@ -528,9 +559,10 @@ void MeasurementSession::WorkerLoop() {
     layout.overflow_indicator = false;
     layout.pid_off = false;
     layout.header_bytes = m_id_field_bytes_;
-    // v0.9：XCPlite 类 Slave 只在事件首 ODT 帧带时间戳（D13）。开关默认
-    // false，关闭时与 v0.2/v0.6 口径逐字节一致（既有测试语义不变）。
-    layout.timestamp_relative_first_only = m_timestamp_first_odt_only_;
+    // 规范 L2534：时间戳只随首 ODT 帧（Absolute 同样适用）；CTR 首 ODT 门控
+    // 由解码器用帧内身份完成（DtoFrameLayout::counter_first_odt_only 默认
+    // true）。两者的 false 逃生门均为非规范 Slave 保留。
+    layout.timestamp_first_odt_only = m_timestamp_first_odt_only_;
 
     // (daq_list, odt) → 切片视图 快速下标（Prepare 时 route 结构）
     std::vector<std::pair<std::uint16_t, std::vector<OdtView>>> routes =
@@ -601,6 +633,8 @@ void MeasurementSession::WorkerLoop() {
 
         // B2 Counter 贯通：按 DAQ List 校验计数连续性（逐帧 +1，模 256）。
         // 只有真正参与测量的帧才推进期望值，避免无样本帧污染序列。
+        // 规范 L2496：CTR 只随每采样周期首 ODT 帧出现（解码器门控），故计数
+        // 每周期推进一次；非首 ODT 帧 counter=nullopt，不参与缺口统计。
         std::uint8_t counter_lost = 0;
         if (envelope.counter.has_value()) {
             const std::uint8_t current = *envelope.counter;

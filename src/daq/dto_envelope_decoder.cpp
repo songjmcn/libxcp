@@ -88,11 +88,42 @@ DtoEnvelope DtoEnvelopeDecoder::Decode(BytesView dto,
     // 识别字段内 CTR 的字节偏移（仅 RelativeWordAligned 有意义，= FILL 槽位）。
     std::optional<std::size_t> merged_counter_offset;
 
+    // 规范 L2496/L2510/L2534：CTR 与时间戳只出现在每采样周期的首 ODT 帧。
+    // 相对识别模式的 byte0 是相对 ODT 号（0 即首 ODT）；Absolute 模式的 byte0
+    // 是绝对 ODT 号，首 ODT 即 PID == FIRST_PID，判定只认 first_pid 字段。
+    // 此处 dto[0] 在上面的头长预检后已保证可读。
+    //
+    // 批次18 P1-3：首 ODT 判定与 ODT 号换算（first_odt）**必须分开**——前者是
+    // "这一帧是不是周期第一帧"，后者是"帧内相对号换算到绝对号"的基准，两者
+    // 只在使用者把 first_odt 同时当 FIRST_PID 时碰巧相等。用错字段会使直接
+    // 调用方（不构造 first_pid）把任意帧误判成首 ODT。
+    //
+    // first_pid 未取证（nullopt）时**不静默放宽**：Absolute 模式退回规范默认
+    // 口径（需要首 ODT 门控的字段本帧不出现），宁可少解一段也不把 CTR/TS 字节
+    // 当作净荷吃掉（B-8 不静默降级）。
+    const bool is_first_odt =
+        (frame_layout.identification_field_type ==
+         IdentificationFieldType::Absolute)
+            ? (frame_layout.first_pid.has_value() &&
+               dto[0] == *frame_layout.first_pid)
+            : (dto[0] == 0U);
+    // CTR 是否出现在本帧：使能且（未要求首 ODT 限定 或 本帧即首 ODT）。
+    const bool counter_present =
+        frame_layout.counter_enabled &&
+        (!frame_layout.counter_first_odt_only || is_first_odt);
+    // 时间戳是否出现在本帧：使能且（未要求首 ODT 限定 或 本帧即首 ODT）。
+    // 与 CTR 不同，Absolute 模式**不例外**（规范 L2534 无 Absolute 特例）。
+    const bool ts_present =
+        frame_layout.timestamp_enabled &&
+        (!frame_layout.timestamp_first_odt_only || is_first_odt);
+
     DtoIdentity identity;
     switch (frame_layout.identification_field_type) {
         case IdentificationFieldType::Absolute: {
-            // 识别字段仅 PID；first_odt 为 START 返回的 FIRST_PID，
-            // 映射成当前单 List 内的相对 ODT 编号。first_odt=0 保持旧纯解码语义。
+            // 识别字段仅 PID；first_odt 仅作**换算基准**（会话中即 START 返回
+            // 的 FIRST_PID），映射成当前单 List 内的相对 ODT 编号。其值为 0 时
+            // 保持旧纯解码语义（identity.odt = PID）。首 ODT 判定不在这里，
+            // 见上方 is_first_odt（批次18 P1-3）。
             if (dto[0] < frame_layout.first_odt) {
                 ThrowMalformed("Absolute PID 小于 FIRST_PID");
             }
@@ -134,7 +165,8 @@ DtoEnvelope DtoEnvelopeDecoder::Decode(BytesView dto,
             identity.daq_list = static_cast<std::uint16_t>(
                 ReadOrdered(dto, 2, 2, m_byte_order_));
             // Figure 56：CTR 取代 FILL 字节（偏移 1），不额外占用帧长。
-            if (frame_layout.counter_enabled) {
+            // 首 ODT 门控见下方 is_first_odt/counter_present（规范 L2496/L2510）。
+            if (counter_present) {
                 merged_counter_offset = 1U;
             }
             break;
@@ -148,10 +180,13 @@ DtoEnvelope DtoEnvelopeDecoder::Decode(BytesView dto,
     // counter：
     //  - RelativeWordAligned：CTR 已在识别字段内（取代 FILL），此处不消费字节；
     //  - 其余模式：使能时紧跟识别字段之后，占 1 字节。
+    // 规范 L2496/L2510：DTO CTR 只随每采样周期首 ODT 帧出现；非首 ODT 帧的
+    // FILL 字节**不得**当作 CTR（否则净荷错位/伪缺口）。counter_first_odt_only
+    // 置 false 时退回逐帧旧口径（非规范 Slave 逃生门）。
     std::optional<std::uint8_t> counter;
     if (merged_counter_offset.has_value()) {
         counter = dto[*merged_counter_offset];
-    } else if (frame_layout.counter_enabled) {
+    } else if (counter_present) {
         if (off + 1 > dto.size()) {
             ThrowMalformed("DTO 计数器越界");
         }
@@ -160,21 +195,21 @@ DtoEnvelope DtoEnvelopeDecoder::Decode(BytesView dto,
     }
 
     // timestamp：使能时先做位宽→整字节切分合法性校验（8/16/32/64 整字节）。
-    // first_only（XCPlite D13）：相对模式下只有本事件首 ODT 帧带时间戳，
-    // 其余帧整段跳过——不消费字节、不产生 raw_timestamp（不猜，B-3）。
-    std::optional<std::uint64_t> raw_timestamp;
-    const bool ts_present =
-        frame_layout.timestamp_enabled &&
-        !(frame_layout.timestamp_relative_first_only &&
-          frame_layout.identification_field_type !=
-              IdentificationFieldType::Absolute &&
-          identity.odt != frame_layout.first_odt);
-    if (ts_present) {
+    // 规范 L2534：时间戳只在每采样周期首 ODT 帧出现（XCPlite D13 实然一致），
+    // Absolute 模式同样适用（规范无 Absolute 例外）。非首 ODT 帧整段跳过——
+    // 不消费字节、不产生 raw_timestamp（不猜，B-3）。
+    // 位宽校验与「本帧是否带时间戳」无关：布局本身非法（非整字节）时，
+    // 任何帧都必须拒绝，否则非首 ODT 帧会静默通过非法布局（B-8 不静默降级）。
+    if (frame_layout.timestamp_enabled) {
         const std::size_t ts_bytes = frame_layout.timestamp_size_bits / 8U;
         if (const auto rem = frame_layout.timestamp_size_bits % 8U; rem != 0 ||
             ts_bytes == 0 || ts_bytes > sizeof(std::uint64_t)) {
             ThrowUnsupportedTs(frame_layout.timestamp_size_bits);
         }
+    }
+    std::optional<std::uint64_t> raw_timestamp;
+    if (ts_present) {
+        const std::size_t ts_bytes = frame_layout.timestamp_size_bits / 8U;
         if (off + ts_bytes > dto.size()) {
             ThrowMalformed("DTO 原始时间戳越界");
         }

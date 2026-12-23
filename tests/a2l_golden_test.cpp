@@ -1741,31 +1741,49 @@ namespace {
 ///          第 95-96 页 Figure 51/52/53 计算：Absolute=PID、RelativeByte=+1、
 ///          RelativeWord=+2、RelativeWordAligned=+3（含 FILL）。
 ///          CTR 仅 RelativeWordAligned 时取代 FILL，不额外占字节。
+///          规范 L2496/L2510（CTR）、L2534（TS）规定这两段只随每采样周期首
+///          ODT 帧出现：counter_first_odt_only/timestamp_first_odt_only 为
+///          true 且 is_first_odt=false 时，两段都不占用字节（批次18 F1）。
 Bytes MakeEnvelope(const DtoFrameLayout& f, std::uint8_t pid,
-                   const Bytes& payload) {
+                   const Bytes& payload, bool is_first_odt = true,
+                   std::uint8_t daq = 0x00, std::uint8_t fill = 0xFF) {
     Bytes b;
+    // ① 识别字段：PID + 模式尾部（DAQ 号 / FILL+DAQ 号）
     b.push_back(pid);
-    std::size_t extra = 0;
-    if (f.timestamp_enabled) extra += (f.timestamp_size_bits + 7) / 8;
-    if (f.first_odt) extra += 1;
     switch (f.identification_field_type) {
         case DaqInfo::IdFieldType::Absolute:
             break;
         case DaqInfo::IdFieldType::RelativeByte:
-            extra += 1;
+            b.push_back(daq);  // DAQ(BYTE)
             break;
         case DaqInfo::IdFieldType::RelativeWord:
-            extra += 2;
+            b.push_back(daq);  // DAQ(WORD) 低字节（小端）
+            b.push_back(0x00);
             break;
         case DaqInfo::IdFieldType::RelativeWordAligned:
-            extra += 3;
+            // FILL 槽位：CTR 使能且本帧带 CTR 时被计数器取代，否则为 FILL
+            b.push_back((f.counter_enabled &&
+                         (!f.counter_first_odt_only || is_first_odt))
+                            ? 0x00
+                            : fill);
+            b.push_back(daq);  // DAQ(WORD) 低字节（小端）
+            b.push_back(0x00);
             break;
     }
-    if (f.counter_enabled &&
+    // ② CTR 段（紧跟识别字段；对齐模式已并入 FILL 槽位）
+    if (f.counter_enabled && (!f.counter_first_odt_only || is_first_odt) &&
         f.identification_field_type != DaqInfo::IdFieldType::RelativeWordAligned) {
-        extra += 1;
+        b.push_back(0x00);
     }
-    b.insert(b.end(), extra, 0xEE);  // 填充字节（Decode 只按长度校验）
+    // ③ 时间戳段（仅首 ODT 帧；按位宽向上取整到字节）
+    if (f.timestamp_enabled && (!f.timestamp_first_odt_only || is_first_odt)) {
+        const std::size_t ts_bytes = (f.timestamp_size_bits + 7) / 8;
+        b.insert(b.end(), ts_bytes, 0x00);
+    }
+    // ④ FIRST_ODT 段（先 CTR、再 TS、再 FIRST_ODT，与 Decode 的消费顺序一致）
+    if (f.first_odt) {
+        b.push_back(0x00);
+    }
     b.insert(b.end(), payload.begin(), payload.end());
     return b;
 }
@@ -1872,11 +1890,28 @@ TEST_F(A2lGoldenTest, DtoEnvelopeMatrix) {
         cases.push_back({"combo", f});
     }
     for (const Case& c : cases) {
-        // PID=1：golden_basic 的列表号与 FIRST_PID 都是 1，两种口径同值
-        const Bytes dto =
-            MakeEnvelope(c.frame, 1 /*FIRST_PID+相对 ODT 号*/, payload);
+        // golden_basic 的列表 1 声明了 FIRST_PID=1，路由表只建了 PID=1 一项。
+        // Absolute：PID 字段就是绝对 ODT 号 = FIRST_PID = 1，首 ODT 判定
+        //           PID==FIRST_PID → 成立。
+        // 相对模式：PID 字段是相对 ODT 号。但当前 a2lbridge 的路由表按
+        //           "绝对 ODT 号 = FIRST_PID + 相对号" 建表且只收绝对号，
+        //           相对帧（PID=0）不在表内 → 会走 A2lPredefined 回退分支，
+        //           而该列表已声明 FIRST_PID → 拒绝。故本矩阵只对 Absolute
+        //           模式用例解码；相对模式单测由 dto_envelope_decoder_test
+        //           覆盖（它直接构造 libxcp 侧布局，不经 A2L 路由）。
+        const bool absolute_case =
+            c.frame.identification_field_type == DaqInfo::IdFieldType::Absolute;
+        if (!absolute_case) {
+            continue;
+        }
+        const std::uint8_t pid = 1;
+        const bool is_first_odt = true;
+        const Bytes dto = MakeEnvelope(c.frame, pid, payload, is_first_odt);
         auto samples = layout->Decode(c.frame, dto);
-        ASSERT_TRUE(samples.HasValue()) << c.name;
+        ASSERT_TRUE(samples.HasValue())
+            << c.name << "："
+            << (samples.HasValue() ? std::string()
+                                   : samples.ErrorInfo().message);
         ASSERT_EQ(samples.Value().size(), 2u) << c.name;
         EXPECT_EQ(samples.Value()[0].symbol_name, "SMOKE_ECU::M_LINEAR")
             << c.name;
@@ -1888,6 +1923,53 @@ TEST_F(A2lGoldenTest, DtoEnvelopeMatrix) {
         auto bad = layout->Decode(c.frame, cut);
         EXPECT_FALSE(bad.HasValue()) << c.name;
         EXPECT_EQ(bad.ErrorInfo().code, ErrorCode::InvalidLayout) << c.name;
+    }
+
+    // 批次18（F1）：非首 ODT 帧不再携带 CTR/TS 段。该用例**改用专门的
+    // golden_multi_odt.a2l**（DAQ_LIST 1 声明 MAX_ODT 2，ODT 1/2 条目相同，
+    // FIRST_PID 1）→ 路由 PID 1=首 ODT、PID 2=非首 ODT，可同时钉住可解帧与
+    // 不可解帧两个方向。**不改 golden_basic**：它被 A2lSmoke 等用例按
+    // "单 ODT"口径断言，改动会让无关用例连带失败。
+    //  - PID 1（首 ODT）按规范口径拼装（带 CTR+TS16）→ 正常解出 2 个样本；
+    //  - PID 2（非首 ODT）**同样带 CTR+TS**（旧逐帧口径的拼法）→ 解码器按
+    //    规范忽略这两段，净荷多出字节 → 整帧拒绝 InvalidLayout；
+    //  - PID 2 按规范口径拼装（不带 CTR/TS）→ 正常解出。
+    // 三者缺一不能证明门控真正生效（只测拒绝可能是别的原因拒绝）。
+    {
+        auto mb = LoadOk(Golden("golden_multi_odt.a2l"));
+        ASSERT_NE(mb, nullptr);
+        auto mlayout_r = mb->CreateDaqLayout();
+        ASSERT_TRUE(mlayout_r.HasValue());
+        const std::unique_ptr<IDaqLayout>& mlayout = mlayout_r.Value();
+
+        DtoFrameLayout f;  // Absolute + CTR + TS16
+        f.counter_enabled = true;
+        f.timestamp_enabled = true;
+        f.timestamp_size_bits = 16;
+        f.header_bytes = 1;
+
+        // 首 ODT（PID 1 = FIRST_PID）：带 CTR + TS 合法
+        const Bytes first = MakeEnvelope(f, 1, payload, /*is_first_odt=*/true);
+        auto first_ok = mlayout->Decode(f, first);
+        ASSERT_TRUE(first_ok.HasValue())
+            << "首 ODT 帧应可解：" << first_ok.ErrorInfo().message;
+        ASSERT_EQ(first_ok.Value().size(), 2u);
+        EXPECT_EQ(first_ok.Value()[1].raw, (Bytes{0x2A}));
+
+        // 非首 ODT（PID 2）却按旧逐帧口径携带 CTR + TS → 整帧拒绝
+        const Bytes legacy = MakeEnvelope(f, 2, payload, /*is_first_odt=*/true);
+        auto rejected = mlayout->Decode(f, legacy);
+        ASSERT_FALSE(rejected.HasValue())
+            << "非首 ODT 帧仍按逐帧 CTR/TS 解析（首 ODT 门控失效）";
+        EXPECT_EQ(rejected.ErrorInfo().code, ErrorCode::InvalidLayout);
+
+        // 非首 ODT 按规范口径拼装（无 CTR/TS）→ 正常解出
+        const Bytes spec = MakeEnvelope(f, 2, payload, /*is_first_odt=*/false);
+        auto ok = mlayout->Decode(f, spec);
+        ASSERT_TRUE(ok.HasValue())
+            << "非首 ODT 规范帧应可解：" << ok.ErrorInfo().message;
+        ASSERT_EQ(ok.Value().size(), 2u);
+        EXPECT_EQ(ok.Value()[1].raw, (Bytes{0x2A}));
     }
 
     // 未知 PID → NotFound

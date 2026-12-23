@@ -8,6 +8,7 @@
 #ifndef CALMCAR_XCP_XCP_MASTER_HPP_
 #define CALMCAR_XCP_XCP_MASTER_HPP_
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -358,6 +359,59 @@ public:
     void WriteMemoryBytes(Address address, AddressExtension extension,
                           BytesView data);
 
+    // ---- 标定闭环（批次 F3，C1/C2/C3）----
+
+    /**
+     * @brief 校验已写入内容与期望字节一致（薄转发 MemoryAccess::VerifyBytes）
+     * @param address 32 位起始地址
+     * @param extension 地址扩展
+     * @param expected 期望的原始字节（不得为空，长度须为 AG 整数倍）
+     * @return 校验结论；`Indeterminate` 表示**未取得证据**，不得判成功
+     * @details 写成功只说明 Slave 收了字节，不等于内存里就是这些值。本方法
+     *          优先走 BUILD_CHECKSUM（本地复算比对），Slave 不支持或算法
+     *          本地无法复现时退回 SET_MTA + UPLOAD 读回逐字节比较。
+     *          读回时通信失败返回 `Indeterminate` 而不是抛异常——确认不了
+     *          本身就是结论，调用方据此决定重试或上报，不能当成 Match。
+     * @throws XcpException(InvalidArgument) expected 为空、长度非 AG 整数倍
+     *         或地址溢出
+     * @throws XcpException 未连接时的协议/状态错误
+     * @note 校验通过**不等于**已保存到非易失存储，也不等于 ECU 活动页已切换；
+     *       持久化请用 RequestCalibrationStore，四态链见 README §6.5。
+     * @note 语义与异常分类与 MemoryAccess::VerifyBytes 完全一致，本方法只
+     *       做转发，不吞不包装（方案 D3）。
+     */
+    [[nodiscard]] CalibrationVerificationResult VerifyMemoryBytes(
+        Address address, AddressExtension extension, BytesView expected);
+
+    /**
+     * @brief 请求标定数据保存到非易失存储并观察完成（薄转发）
+     * @param completion_timeout 等待完成的观察上限（必须 > 0）
+     * @return Completed / Pending / Unknown
+     * @details 发送 SET_REQUEST（STORE_CAL_REQ 位）后轮询 GET_STATUS，直到
+     *          该位被清除（Completed）或观察超时（Pending）。`EV_STORE_CAL`
+     *          只作“请核实”的提示，不作为完成证据。
+     * @throws XcpException(InvalidArgument) completion_timeout <= 0 或未连接
+     * @throws XcpException(UnsupportedFeature) Slave 回 ERR_CMD_UNKNOWN：
+     *         规范没有等效的自动持久化后备
+     * @throws XcpException 其他协议错误或发送失败
+     * @note 观察期内通信失败返回 `Unknown` 而不是抛出：请求可能已生效，
+     *       **Unknown 时禁止盲目重发**（可能造成重复持久化动作）。
+     */
+    [[nodiscard]] CalibrationStoreResult RequestCalibrationStore(
+        std::chrono::milliseconds completion_timeout);
+
+    /**
+     * @brief 显式启用/停用块传输写入（薄转发；默认关闭）
+     * @param enabled true 表示允许 WriteMemoryBytes 在能力齐备时编排
+     *        DOWNLOAD / DOWNLOAD_NEXT 块序列
+     * @details 默认关闭的理由见 MemoryAccess::SetBlockModeEnabled：块序列
+     *          中间帧没有应答，丢帧会让后续数据静默落到错误地址。开启后仍
+     *          检查 Slave 协商（SLAVE_BLOCK_MODE / MAX_BS），不满足时退回
+     *          逐块通路。
+     * @note 只影响后续 WriteMemoryBytes 的发送形态，不改变写入语义。
+     */
+    void SetBlockModeEnabled(bool enabled);
+
     // ---- Seed&Key 解锁（批次 7）----
 
     /**
@@ -415,8 +469,10 @@ public:
      *        ALLOC_ODT → ALLOC_ODT_ENTRY → SET_DAQ_PTR/WRITE_DAQ →
      *        SET_DAQ_LIST_MODE
      * @param specs 整表快照：每个 DaqListSpec 一个 List；XCPlite 由 ALLOC_DAQ
-     *        按分配序自增编号，daq_list 必须严格等于下标 0..N-1（docs
-     *        §7.5.4.7：n=2 产生 List 0 与 1）
+     *        按分配序自增编号，daq_list 必须为连续的
+     *        `[MIN_DAQ, MIN_DAQ+n-1]`（规范：可配置列表编号区间为
+     *        `[MIN_DAQ, MAX_DAQ-1]`，动态模式下 `MAX_DAQ == MIN_DAQ + n`；
+     *        MIN_DAQ 未取证时按 0，即退回 `0..n-1`，批次 E2 F-05 口径）
      * @details Slave 侧时序硬门（xcplite.c:1148/1176）：ALLOC_DAQ 一次性给出
      *          List 总数；全表 ODT 分配完才开始分 Entry；ALLOC 出的 Entry 槽
      *          size=0，必须再 WRITE_DAQ 填。FREE_DAQ 作用域是整张表：旧账本

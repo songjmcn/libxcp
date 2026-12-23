@@ -112,7 +112,9 @@ IdentificationFieldTypeFromKeyByte(
  * 本结构由**对话程调用方**依据会话取证构造，解码器只按它解析，不自行取证。
  * 布局来源：
  *  - identification_field_type：来自 GET_DAQ_PROCESSOR_INFO 的 DAQ_KEY_BYTE；
- *  - first_odt：各 DAQ List 第一个 ODT 的绝对号（Absolute 模式换算绝对 ODT）；
+ *  - first_odt：各 DAQ List 第一个 ODT 的绝对号（**仅用于 ODT 号换算**）；
+ *  - first_pid：Absolute 模式下该 DAQ List 首 ODT 的 PID（**仅用于首 ODT
+ *    判定**，批次18 P1-3 拆分）；
  *  - counter_enabled / timestamp_enabled / overflow_indicator / pid_off：
  *    会话 DAQ List 模式的配置位（DaqListModeBit）；
  *  - timestamp_size_bits：来自 GET_DAQ_RESOLUTION_INFO 的时间戳宽度取证
@@ -122,17 +124,31 @@ struct DtoFrameLayout {
     IdentificationFieldType identification_field_type =
         IdentificationFieldType::Absolute;  ///< 识别模式
     std::uint8_t first_odt =
-        0;  ///< Absolute 模式 FIRST_PID（绝对 ODT 号换算用）
+        0;  ///< ODT 号换算基准：identity.odt = first_odt + 帧内相对 ODT 号。
+            ///< Absolute 模式下该值即 START_STOP_DAQ_LIST 返回的 FIRST_PID。
+            ///< **不承担「首 ODT 判定」职责**，判定见 first_pid（批次18 P1-3）
+    std::optional<std::uint8_t> first_pid;  ///< Absolute 模式下该列表首 ODT 的
+            ///< PID（= 会话 START 返回的 FIRST_PID），仅用于判定「本帧是否首
+            ///< ODT」。nullopt 表示未取证：Absolute 模式下按规范默认取「需要
+            ///< 首 ODT 门控的字段不出现」，不静默放宽。相对模式下不参与判定
+            ///< （相对 ODT 号 0 即首 ODT）
     bool counter_enabled = false;  ///< DTO 计数器使能（DaqListModeBit::kDtoCounter）
+    bool counter_first_odt_only =
+        true;  ///< 计数器只在**本采样周期首个 ODT 帧**出现（规范 L2496/L2510
+               ///< Figure 55/56：DTO CTR 只在 DAQ 列表的首 ODT 插入）。
+               ///< true=规范口径；false=逐帧旧口径（非规范 Slave 逃生门）
     bool timestamp_enabled = false;  ///< 时间戳使能（DaqListModeBit::kTimestamp）
     std::uint8_t timestamp_size_bits =
         0;  ///< 时间戳位宽（bit；来自分辨率取证，不猜）
-    bool timestamp_relative_first_only =
-        false;  ///< 时间戳只在**本事件首个 ODT 帧**出现（XCPlite 实然 D13：
-                ///< odt_rel==0 的帧才带时间戳）。true 时，相对模式下
-                ///< identity.odt != first_odt 的帧跳过时间戳段（
-                ///< raw_timestamp=nullopt、净荷不前移）；默认 false 保持
-                ///< v0.2 口径（每帧都带）。Absolute 模式不受影响。
+    bool timestamp_first_odt_only =
+        true;  ///< 时间戳只在**本采样周期首个 ODT 帧**出现（规范 L2534
+               ///< Figure 58：时钟只在 DAQ 周期首 ODT 传输；XCPlite D13
+               ///< 实然一致）。true 时，identity 非首 ODT 的帧跳过时间戳段
+               ///< （raw_timestamp=nullopt、净荷不前移）；**Absolute 与相对
+               ///< 模式同样适用**（规范无 Absolute 例外）。false = 每帧带
+               ///< 时间戳的旧口径（非规范 Slave 逃生门）。
+               ///< 命名与桥接侧同名成员保持一致，避免两套解码实现
+               ///< 出现口径分歧（批次18 P1-4）。
     bool overflow_indicator = false;  ///< OVERLOAD_INDICATOR 指示位
     bool pid_off = false;  ///< 无识别字段（解码侧须拒绝，B-7）
     std::size_t header_bytes = 1;  ///< 含时间戳在内的信封头长（预检口径）

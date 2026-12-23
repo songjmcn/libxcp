@@ -83,6 +83,10 @@ public:
      *        packed 时每个 ODT 的净荷容量按**单采样宽度 × 采样数**计
      * @param packed_sample_count 一帧打包的采样数（仅 packed 有意义，
      *        合法范围 [2, 0xFFFF]；非法值由本类拒绝）
+     * @param min_daq 可配置 DAQ List 的起始编号（规范：可配置列表编号区间为
+     *        `[MIN_DAQ, MAX_DAQ-1]`，动态模式下 `MAX_DAQ == MIN_DAQ + 数量`）。
+     *        规划结果按 `min_daq, min_daq+1, ...` 顺序编号；默认 0 保持既有
+     *        行为（批次 F2）
      */
     explicit MeasurementPlanner(
         const IMeasurementDatabase& database, std::uint16_t max_dto,
@@ -91,7 +95,7 @@ public:
         MeasurementDaqCapabilities daq_capabilities = {},
         bool dto_counter = false, std::size_t counter_header_bytes = 0,
         DaqPackedMode packed_mode = DaqPackedMode::NotPacked,
-        std::uint16_t packed_sample_count = 1);
+        std::uint16_t packed_sample_count = 1, std::uint16_t min_daq = 0);
     ~MeasurementPlanner();
 
     MeasurementPlanner(const MeasurementPlanner&) = delete;
@@ -114,6 +118,11 @@ private:
     DaqPackedMode m_packed_mode_{DaqPackedMode::NotPacked};
     /// 一帧打包的采样数（`m_packed_mode_ == NotPacked` 时固定按 1 处理）
     std::uint16_t m_packed_sample_count_{1};
+    /// @brief 可配置 DAQ List 的起始编号（MIN_DAQ）
+    /// @details 规划出的列表按 `m_min_daq_, m_min_daq_+1, ...` 连续编号，
+    ///          与 Slave 的可配置编号区间 `[MIN_DAQ, MAX_DAQ-1]` 对齐
+    ///          （批次 F2 / 规范 L4930-4936）
+    std::uint16_t m_min_daq_{0};
 };
 
 }  // namespace calmcar::xcp

@@ -129,7 +129,21 @@ struct DtoFrameLayout {
         DaqInfo::IdFieldType::Absolute;    ///< 标识字段类型
     bool first_odt = false;                ///< 携带 FIRST_ODT 字段
     bool counter_enabled = false;          ///< 携带 DTO 计数器
+    /**
+     * @brief DTO 计数器是否只随每采样周期首 ODT 帧出现（规范 L2496/L2510）
+     * @details true（默认）=规范口径：只有本采样周期首 ODT 帧带 CTR，非首
+     *          ODT 帧的 FILL 字节不得当计数器；false=逐帧旧口径逃生门（仅用于
+     *          非规范 Slave）。与 libxcp 侧 DtoFrameLayout 同名同义。
+     */
+    bool counter_first_odt_only = true;
     bool timestamp_enabled = false;        ///< 携带时间戳
+    /**
+     * @brief 时间戳是否只随每采样周期首 ODT 帧出现（规范 L2534）
+     * @details true（默认）=规范口径：只有首 ODT 帧带时间戳段，其余帧整段
+     *          跳过（Absolute 同样适用，规范无例外）；false=每帧带时间戳的
+     *          旧口径逃生门。
+     */
+    bool timestamp_first_odt_only = true;
     std::uint8_t timestamp_size_bits = 0;  ///< 时间戳位宽（TIMESTAMP_SIZE）
     bool overflow_indicator = false;       ///< 携带 OVERLOAD 指示位
     bool pid_off =
