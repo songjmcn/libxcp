@@ -127,7 +127,7 @@ DtoFrameLayout MakeXcpliteEnvelopeLayout() {
     layout.counter_enabled = false;
     layout.timestamp_enabled = true;
     layout.timestamp_size_bits = 32U;
-    layout.timestamp_relative_first_only = true;
+    layout.timestamp_first_odt_only = true;
     layout.header_bytes = 4U;
     return layout;
 }

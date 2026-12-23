@@ -49,8 +49,11 @@ namespace calmcar::xcp {
  *  - counter_enabled：1 字节 DTO 计数器。**位置随模式而异**：
  *    `RelativeWordAligned` 下 CTR **取代识别字段内的 FILL 字节**（原始 PDF
  *    第 97-98 页 Figure 56），故不额外占字节；其余模式下位于识别字段**之后**。
+ *    `counter_first_odt_only`（默认 true）使 CTR 只出现在每采样周期的首 ODT 帧，
+ *    非首 ODT 帧不消费计数器字节（规范 L2496/L2510）。
  *  - timestamp_enabled：再紧跟 timestamp_size_bits/8 字节原始时间戳，
- *    按会话字节序解码；
+ *    按会话字节序解码；`timestamp_first_odt_only`（默认 true）使时间戳
+ *    只出现在每采样周期的首 ODT 帧（规范 L2534，Absolute 同样适用）；
  *  - pid_off：禁止（B-7），抛 XcpException(MalformedPacket)。
  *
  * 任何字段越界/不足 → 抛 XcpException(MalformedPacket)；不允许部分解释。

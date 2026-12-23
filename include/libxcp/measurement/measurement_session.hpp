@@ -149,13 +149,14 @@ public:
     void SetTimestampEnabled(bool enabled);
 
     /**
-     * @brief 时间戳是否只随**本事件首个 ODT 帧**出现（v0.9，XCPlite 实然 D13）
-     * @param first_only true=相对模式下只有相对 ODT 为 0 的帧带时间戳段；
-     *                   false（默认）=每个 DTO 帧都带（v0.2 通用口径）
-     * @details 部分 Slave（如 XCPlite）只在事件的第一个 ODT 包上附时间戳，
-     *          其余 ODT 包没有该段。若不区分，后续帧会把时间戳字节误当净荷
-     *          前缀（或反之把净荷当时间戳）。默认关闭保持既有语义不变；
-     *          Absolute 识别模式不受该开关影响。运行中调用抛 InvalidState。
+     * @brief 时间戳是否只随**每采样周期首个 ODT 帧**出现（规范 L2534）
+     * @param first_only true（默认）=只有首 ODT 帧带时间戳段，其余帧整段
+     *                   跳过（raw_timestamp=nullopt）；Absolute 与相对模式
+     *                   同样适用。false=每个 DTO 帧都带（旧口径逃生门，
+     *                   仅用于每帧附时间戳的非规范 Slave）
+     * @details 规范 Figure 58 规定时钟只在 DAQ 周期首 ODT 传输；XCPlite 实然
+     *          一致（D13）。若不区分，后续帧会把净荷字节误当时间戳（或反之）。
+     *          默认 true 与规范一致；运行中调用抛 InvalidState。
      */
     void SetTimestampFirstOdtOnly(bool first_only);
 
@@ -231,7 +232,8 @@ private:
     std::uint64_t m_timestamp_unit_ns_{
         0};  ///< tick→纳秒（0=未知不猜，R13；SetTimestampUnit 取证注入）
     bool m_timestamp_first_odt_only_{
-        false};  ///< 时间戳只随首 ODT 帧（v0.9 D13；SetTimestampFirstOdtOnly）
+        true};  ///< 时间戳只随首 ODT 帧（规范 L2534 默认；SetTimestampFirstOdtOnly
+                ///< 置 false 退回逐帧旧口径）
     bool m_timestamp_enabled_{true};  ///< Prepare 前配置；默认保持原有取证行为
     bool m_dto_counter_enabled_{false};  ///< Prepare 前配置：是否要求 DTO 计数器
     bool m_counter_active_{false};       ///< Prepare 回读确认后的实际布局位
@@ -249,6 +251,10 @@ private:
     std::map<std::uint16_t, PackedListInfo> m_packed_lists_;
     MeasurementDaqCapabilities m_daq_entry_capabilities_{};  ///< 已验证的 Entry 限制
     std::uint8_t m_first_pid_{0};     ///< Absolute 模式 START 返回的 FIRST_PID
+    /// @brief 可配置 DAQ List 起始编号（GET_DAQ_PROCESSOR_INFO 的 MIN_DAQ）
+    /// @details Prepare 时取证并交给规划器作为编号起点；未取证按 0 保守
+    ///          （批次 F2）
+    std::uint16_t m_min_daq_{0};
 
     // 运行态 + 队列 + worker（Start/Stop/OnDto/回调共享锁）
     mutable std::mutex m_run_mutex_;

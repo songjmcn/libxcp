@@ -717,6 +717,23 @@ void XcpMaster::WriteMemoryBytes(Address address, AddressExtension extension,
     m_memory_access_->WriteBytes(address, extension, data);
 }
 
+// ---- 标定闭环门面（批次 F3，C1/C2/C3）----
+// 一律零策略薄转发：不吞、不包装、不重排参数，异常与返回值原样上浮。
+
+CalibrationVerificationResult XcpMaster::VerifyMemoryBytes(
+    Address address, AddressExtension extension, BytesView expected) {
+    return m_memory_access_->VerifyBytes(address, extension, expected);
+}
+
+CalibrationStoreResult XcpMaster::RequestCalibrationStore(
+    std::chrono::milliseconds completion_timeout) {
+    return m_memory_access_->RequestCalibrationStore(completion_timeout);
+}
+
+void XcpMaster::SetBlockModeEnabled(bool enabled) {
+    m_memory_access_->SetBlockModeEnabled(enabled);
+}
+
 // ---------------------------------------------------------------------------
 // DAQ 编排与 WRITE_DAQ 账本（批次14，T14-08）
 // ---------------------------------------------------------------------------

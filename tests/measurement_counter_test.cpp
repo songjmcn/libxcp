@@ -280,6 +280,19 @@ Bytes MakePlainFrame(std::uint8_t daq, std::uint8_t rel_odt, std::uint32_t ts,
     return frame;
 }
 
+/// @brief 构造不带计数器与时间戳的 RelativeWord DTO 帧（非首 ODT 帧布局）
+/// @details [PID(relODT)][DAQ(WORD)][净荷]：只有每周期首 ODT 帧才带 CTR/TS，
+///          非首 ODT 帧的识别字段后直接接净荷。
+Bytes MakeBareFrame(std::uint8_t daq, std::uint8_t rel_odt,
+                    BytesView payload) {
+    Bytes frame;
+    frame.push_back(rel_odt);
+    frame.push_back(daq);
+    frame.push_back(0x00U);
+    frame.insert(frame.end(), payload.begin(), payload.end());
+    return frame;
+}
+
 /// @brief 会话夹具：db → session → master（&session 作监听器）→ Bind → Connect
 struct CounterRig {
     FakeDb db;
@@ -509,6 +522,86 @@ TEST(MeasurementSessionCounter, LegacyLayoutStillDecodesWithoutCounter) {
     ASSERT_EQ(frames.size(), 1U);
     EXPECT_FALSE(frames[0].counter.has_value());
     EXPECT_EQ(frames[0].samples.at(0).raw.at(0), 0x01U);
+}
+
+// ---------------------------------------------------------------------------
+// 补测（方案 §3.5-5）：会话级多 ODT —— 同一 DAQ List 的两个 ODT 同时启用
+// 计数器与时间戳，验证首 ODT 带 CTR/TS、非首 ODT 不带，路由命中正确，
+// 且计数器缺口统计不把非首 ODT 帧算成缺口。
+// ---------------------------------------------------------------------------
+TEST(MeasurementSessionCounter,
+     TwoOdtCycleCounterAndTimestampOnlyOnFirstOdt) {
+    CounterRig rig;
+    rig.slave.list_mode = 0x18U;  // DTO_CTR(0x08) | TIMESTAMP(0x10)
+    // MAX_DTO=256，识别字段 3B + 时间戳 4B + 计数器 1B → 可用 248B。
+    // EngineSpeed(4B) 装进 ODT0 后剩 244B，EngineVolume(245B) 装不下，
+    // 规划器同一 DAQ List 开第 2 个 ODT（4 + 245 = 249 > 248）。
+    rig.db.symbols["EngineVolume"] =
+        MeasurementSymbolInfo{0x2000U, 0, 0, 245, 1, false};
+    rig.session.SetDtoCounterEnabled(true);
+    rig.session.SetTimestampEnabled(true);
+    rig.session.Add("EngineSpeed");
+    rig.session.Add("EngineVolume");
+    ASSERT_NO_THROW(rig.session.Prepare());
+
+    FrameCollector collector;
+    rig.session.Start([&](const MeasurementFrame& f) { collector(f); });
+
+    const Bytes speed{0x11U, 0x22U, 0x33U, 0x44U};
+    const Bytes volume(245U, 0x5AU);
+    const auto cycle = [&](std::uint8_t counter, std::uint32_t ts) {
+        // 首 ODT：带 CTR + TS 的信封
+        rig.session.OnDto(
+            MakeDto(MakeCounterFrame(0, 0, counter, ts, speed)));
+        // 非首 ODT：无 CTR/TS（规范：二者只在每周期首 ODT 帧出现）
+        rig.session.OnDto(MakeDto(MakeBareFrame(0, 1, volume)));
+    };
+    cycle(0x10U, 100U);
+    cycle(0x11U, 200U);
+    ASSERT_TRUE(collector.WaitFor(4));
+    rig.session.Stop();
+
+    const auto frames = collector.Frames();
+    ASSERT_EQ(frames.size(), 4U);
+
+    // 首 ODT 帧（下标 0、2）：CTR+TS 都在，路由到 ODT0 / EngineSpeed
+    for (const std::size_t i : {0U, 2U}) {
+        EXPECT_EQ(frames[i].daq_list, 0U);
+        EXPECT_EQ(frames[i].odt, 0U);
+        ASSERT_TRUE(frames[i].counter.has_value());
+        EXPECT_EQ(*frames[i].counter, i == 0U ? 0x10U : 0x11U);
+        EXPECT_TRUE(frames[i].timestamp_valid);
+        EXPECT_EQ(frames[i].timestamp_raw, i == 0U ? 100U : 200U);
+        EXPECT_EQ(frames[i].timestamp_source,
+                  MeasurementTimestampSource::Dto);
+        ASSERT_EQ(frames[i].samples.size(), 1U);
+        EXPECT_EQ(frames[i].samples.at(0).name, "EngineSpeed");
+        EXPECT_EQ(frames[i].samples.at(0).raw, speed);
+    }
+
+    // 非首 ODT 帧（下标 1、3）：不消费 CTR/TS 字节，路由到 ODT1 / EngineVolume
+    for (const std::size_t i : {1U, 3U}) {
+        EXPECT_EQ(frames[i].daq_list, 0U);
+        EXPECT_EQ(frames[i].odt, 1U);
+        EXPECT_FALSE(frames[i].counter.has_value());
+        EXPECT_EQ(frames[i].counter_lost_before, 0U);
+        EXPECT_FALSE(frames[i].timestamp_valid);
+        EXPECT_EQ(frames[i].timestamp_raw, 0U);
+        EXPECT_EQ(frames[i].timestamp_source,
+                  MeasurementTimestampSource::None);
+        ASSERT_EQ(frames[i].samples.size(), 1U);
+        EXPECT_EQ(frames[i].samples.at(0).name, "EngineVolume");
+        EXPECT_EQ(frames[i].samples.at(0).raw.size(), 245U);
+        EXPECT_EQ(frames[i].samples.at(0).raw.at(0), 0x5AU);
+        EXPECT_EQ(frames[i].samples.at(0).raw.at(244), 0x5AU);
+    }
+
+    // 两周期首 ODT 计数 0x10→0x11 连续；非首 ODT 不参与统计 → 无伪缺口
+    const MeasurementStatistics stats = rig.session.Statistics();
+    EXPECT_EQ(stats.dto_received, 4U);
+    EXPECT_EQ(stats.decode_errors, 0U);
+    EXPECT_EQ(stats.counter_gaps, 0U);
+    EXPECT_EQ(stats.counter_lost, 0U);
 }
 
 }  // namespace

@@ -386,13 +386,23 @@ def emit_if_data(block):
             if "event_fixed" in dl:
                 lines.append(f'          EVENT_FIXED {dl["event_fixed"]}')
             lines.append('          /begin PREDEFINED')
-            lines.append(f'            /begin ODT {dl.get("odt_number", 1)}')
-            for e in dl["entries"]:
-                lines.append(
-                    f'              ODT_ENTRY {e["number"]} {fmt_int(e["address"])} '
-                    f'{fmt_int(e.get("ext", 0))} {e["size"]} '
-                    f'{e.get("bit_offset", 0)}')
-            lines.append('            /end ODT')
+            # 多 ODT 写法（`odts` 数组，每项 number+entries）优先；旧的单 ODT
+            # 写法（`odt_number`+`entries`）保持兼容。批次18 F1 需要同一 DAQ
+            # 列表下存在非首 ODT（相对 ODT 号 > 0）才能验证 CTR/TS 首 ODT 门控。
+            if dl.get("odts"):
+                odt_defs = [
+                    (o["number"], o["entries"]) for o in dl["odts"]
+                ]
+            else:
+                odt_defs = [(dl.get("odt_number", 1), dl["entries"])]
+            for odt_number, entries in odt_defs:
+                lines.append(f'            /begin ODT {odt_number}')
+                for e in entries:
+                    lines.append(
+                        f'              ODT_ENTRY {e["number"]} {fmt_int(e["address"])} '
+                        f'{fmt_int(e.get("ext", 0))} {e["size"]} '
+                        f'{e.get("bit_offset", 0)}')
+                lines.append('            /end ODT')
             lines.append('          /end PREDEFINED')
             lines.append('        /end DAQ_LIST')
         lines.append('      /end DAQ')
@@ -532,10 +542,23 @@ def build_expected(spec):
     daq = spec["modules"][0].get("if_data", [{}])[0].get("daq")
     if daq and daq.get("daq_list"):
         dl = daq["daq_list"]
+        # 期望值侧车同时兼容单 ODT（odt_number+entries）与多 ODT（odts[]）
+        # 两种 spec 写法，`odts` 逐项输出，便于人核对每个 ODT 的条目序列。
+        if dl.get("odts"):
+            odt_exp = [
+                {"number": o["number"],
+                 "entries": [{"address": e["address"], "ext": e.get("ext", 0),
+                              "size": e["size"]} for e in o["entries"]]}
+                for o in dl["odts"]
+            ]
+        else:
+            odt_exp = [{"number": dl.get("odt_number", 1),
+                        "entries": [{"address": e["address"],
+                                     "ext": e.get("ext", 0),
+                                     "size": e["size"]} for e in dl["entries"]]}]
         result["daq_list"] = {
             "number": dl["number"],
-            "entries": [{"address": e["address"], "ext": e.get("ext", 0),
-                         "size": e["size"]} for e in dl["entries"]],
+            "odts": odt_exp,
         }
     return result
 

@@ -6,6 +6,8 @@
 // =============================================================================
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
@@ -32,11 +34,24 @@ Error LayoutError(ErrorCode code, std::string message) {
 /**
  * @brief 计算 envelope 可变字段占用的字节数（不含 PID 头）
  * @param frame 冻结的帧布局
+ * @param is_first_odt 本帧是否为所在采样周期的首 ODT 帧
  * @return 附加头字节数；位压缩标识字段按 1 字节向上取整
+ * @details 规范 L2496/L2510（DTO 计数器）、L2534（时间戳）规定这两段**只随
+ *          每采样周期首 ODT 帧出现**：非首 ODT 帧既不带 CTR 也不带 TS。
+ *          当 `counter_first_odt_only`/`timestamp_first_odt_only` 为 true 时，
+ *          非首 ODT 帧必须把这两段整段跳过；否则会把净荷字节当计数器/时间戳
+ *          吃掉，导致后续样本整体错位（批次18 F1）。
+ *          置 false 的旧口径（逐帧带 CTR/TS）仅用于非规范 Slave。
  */
-std::size_t EnvelopeExtraBytes(const DtoFrameLayout& frame) {
+std::size_t EnvelopeExtraBytes(const DtoFrameLayout& frame, bool is_first_odt) {
     std::size_t extra = 0;
-    if (frame.timestamp_enabled) {
+    const bool ts_present =
+        frame.timestamp_enabled &&
+        (!frame.timestamp_first_odt_only || is_first_odt);
+    const bool counter_present =
+        frame.counter_enabled &&
+        (!frame.counter_first_odt_only || is_first_odt);
+    if (ts_present) {
         extra += (frame.timestamp_size_bits + 7) / 8;
     }
     if (frame.first_odt) {
@@ -62,11 +77,34 @@ std::size_t EnvelopeExtraBytes(const DtoFrameLayout& frame) {
     }
     // DTO 计数器：仅 RelativeWordAligned 时**取代 FILL 字节**（原始 PDF 第
     // 97-98 页 Figure 56），不额外占长度；其余模式位于识别字段之后，占 1 字节。
-    if (frame.counter_enabled &&
+    // 非首 ODT 帧不带计数器（规范 L2496），对齐模式下该位置的 FILL 只是填充，
+    // 绝不能把它读成计数器。
+    if (counter_present &&
         frame.identification_field_type != DaqInfo::IdFieldType::RelativeWordAligned) {
         extra += 1;
     }
     return extra;
+}
+
+/**
+ * @brief 判断本段 DTO 是否属于所在采样周期的首 ODT 帧
+ * @param frame 冻结的帧布局
+ * @param pid 本帧的识别字段（DTO 字节 0）
+ * @param list 本帧归属的 DAQ 列表；nullptr 表示未知（按非首 ODT 处理）
+ * @return Absolute 模式下 PID 等于该列表首 ODT 的 PID 时为首 ODT；其余模式
+ *         PID==0；列表未知时返回 false
+ * @details Absolute 的全局 ODT 号 = FIRST_PID + 相对 ODT 号（L2225），首 ODT
+ *          的 PID 即该列表的 FIRST_PID。
+ */
+bool IsFirstOdtFrame(const DtoFrameLayout& frame, std::uint8_t pid,
+                     const DaqListLayout* list) {
+    if (list == nullptr) {
+        return false;
+    }
+    if (frame.identification_field_type == DaqInfo::IdFieldType::Absolute) {
+        return list->first_pid.has_value() && *list->first_pid == pid;
+    }
+    return pid == 0;
 }
 
 /// @brief 冻结布局解码器实现
@@ -162,8 +200,12 @@ public:
             }
         }
 
+        // 首 ODT 判定必须用**本帧实际命中的列表**：Absolute 的首 ODT PID 来自
+        // 该列表的 FIRST_PID，不能拿别的列表或全局默认值顶上（批次18 F1）。
+        const bool is_first_odt = IsFirstOdtFrame(frame_layout, pid, list);
         const std::size_t header =
-            frame_layout.header_bytes + EnvelopeExtraBytes(frame_layout);
+            frame_layout.header_bytes +
+            EnvelopeExtraBytes(frame_layout, is_first_odt);
         if (dto.size() < header) {
             return LayoutError(ErrorCode::InvalidLayout,
                                "DTO 长度小于 envelope 头，整帧拒绝（B-7）");
