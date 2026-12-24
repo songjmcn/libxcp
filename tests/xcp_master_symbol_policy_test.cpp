@@ -18,6 +18,8 @@ using calmcar::xcp::a2l::SymbolInfo;
 using calmcar::xcp::a2l::SymbolKind;
 using calmcar::xcp::a2l::XcpPageWriteAccess;
 using calmcar::xcp::tools::CalibrationPageWriteUnsupportedReason;
+using calmcar::xcp::tools::CatalogRowSymbolName;
+using calmcar::xcp::tools::ClassifySymbolForDisplay;
 using calmcar::xcp::tools::CurvePointWriteUnsupportedReason;
 using calmcar::xcp::tools::DaqEventSource;
 using calmcar::xcp::tools::DaqEventSourceName;
@@ -27,6 +29,7 @@ using calmcar::xcp::tools::NextElementPageStart;
 using calmcar::xcp::tools::ParseElementIndex;
 using calmcar::xcp::tools::ResolveDaqEventCandidate;
 using calmcar::xcp::tools::SymbolDaqObservationUnsupportedReason;
+using calmcar::xcp::tools::SymbolDisplayCategory;
 using calmcar::xcp::tools::SymbolDetailReadUnsupportedReason;
 using calmcar::xcp::tools::SymbolReadUnsupportedReason;
 using calmcar::xcp::tools::SymbolStaticWriteUnsupportedReason;
@@ -292,6 +295,48 @@ TEST(XcpMasterSymbolPolicyTest, RejectsInconsistentA2lEvenWhenFixedIsUnique) {
         SymbolDaqObservationUnsupportedReason(symbol, channels);
     EXPECT_NE(reason.find("自相矛盾"), std::string::npos);
     EXPECT_EQ(ResolveDaqEventCandidate(symbol).source, DaqEventSource::None);
+}
+
+/// @brief 目录归类：可写标量 VALUE 进可标定目录，其余（测量量/只读/非 VALUE）
+/// 一律进观测视图，且两集合互斥。
+TEST(XcpMasterSymbolPolicyTest, ClassifiesObservationAndCalibratableSymbols) {
+    SymbolInfo measurement;
+    measurement.kind = SymbolKind::Measurement;
+    measurement.element_size_bytes = 4;
+    EXPECT_EQ(ClassifySymbolForDisplay(measurement),
+              SymbolDisplayCategory::Observation);
+
+    SymbolInfo writable;
+    writable.kind = SymbolKind::Characteristic;
+    writable.characteristic_type = CharacteristicType::Value;
+    writable.element_size_bytes = 2;
+    writable.read_write = true;
+    EXPECT_EQ(ClassifySymbolForDisplay(writable),
+              SymbolDisplayCategory::Calibratable);
+
+    SymbolInfo read_only = writable;
+    read_only.read_write = false;
+    EXPECT_EQ(ClassifySymbolForDisplay(read_only),
+              SymbolDisplayCategory::Observation);
+
+    SymbolInfo curve = writable;
+    curve.characteristic_type = CharacteristicType::Curve;
+    EXPECT_EQ(ClassifySymbolForDisplay(curve),
+              SymbolDisplayCategory::Observation);
+
+    // 静态判据不含运行时页拦截：只要静态可写就进目录。
+    EXPECT_TRUE(SymbolStaticWriteUnsupportedReason(writable).empty());
+}
+
+/** @brief 静态写入资格不成立的特性（如字长未知）不得进可标定目录。 */
+TEST(XcpMasterSymbolPolicyTest, ClassifiesUnsafeCharacteristicAsObservation) {
+    SymbolInfo unsafe;
+    unsafe.kind = SymbolKind::Characteristic;
+    unsafe.characteristic_type = CharacteristicType::Value;
+    unsafe.element_size_bytes = 0;
+    unsafe.read_write = true;
+    EXPECT_EQ(ClassifySymbolForDisplay(unsafe),
+              SymbolDisplayCategory::Observation);
 }
 
 TEST(XcpMasterSymbolPolicyTest, RejectsReadOnlyAndNonValueCharacteristics) {
@@ -650,6 +695,20 @@ TEST(XcpMasterSymbolPolicyTest, ExplainsCalibrationPageDecisionBasis) {
     // 4) 有段页事实且声明了 GET_PAGE_INFO：无需附注。
     with_cal_page.declares_get_page_info = true;
     EXPECT_TRUE(CalibrationPageNote(symbol, with_cal_page).empty());
+}
+
+/// @brief 目录行标签反查符号名：正常行取首列，占位/空/畸形行返回空。
+TEST(XcpMasterSymbolPolicyTest, CatalogRowSymbolNameParsesFirstColumn) {
+    EXPECT_EQ(CatalogRowSymbolName("EngineSpeed | 1234.5 | 标量"),
+              std::optional<std::string>{"EngineSpeed"});
+    // 名称本身含空格时仍按首个分隔符截断。
+    EXPECT_EQ(CatalogRowSymbolName("My Var | -- | 数组"),
+              std::optional<std::string>{"My Var"});
+    // 占位行（无分隔符）与空标签不可反查。
+    EXPECT_FALSE(CatalogRowSymbolName("（无可标定变量）").has_value());
+    EXPECT_FALSE(CatalogRowSymbolName("").has_value());
+    // 分隔符在首位（空名称）视为畸形行。
+    EXPECT_FALSE(CatalogRowSymbolName(" | 123").has_value());
 }
 
 }  // namespace

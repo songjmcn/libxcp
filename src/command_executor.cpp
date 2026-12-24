@@ -280,6 +280,11 @@ bool CommandExecutor::IsTransportClosed() const noexcept {
     return m_transport_closed_;
 }
 
+std::string CommandExecutor::TransportCloseReason() const {
+    const std::lock_guard<std::mutex> lock(m_mutex_);
+    return m_transport_close_reason_;
+}
+
 void CommandExecutor::EnsureCodec(ByteOrder byte_order, AddressGranularity ag) {
     // AG 参与 Codec 重建判定：CONNECT 后 AG 才确定，且 DOWNLOAD 的
     // 对齐字节数依赖它（原始 PDF 第 142 页 Table 82），故 AG 变化必须重建。

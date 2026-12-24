@@ -16,10 +16,12 @@ using calmcar::xcp::tools::CalculateTuiLayout;
 using calmcar::xcp::tools::CalibrationCommandPermitted;
 using calmcar::xcp::tools::CalibrationFormModel;
 using calmcar::xcp::tools::CalibrationSelection;
+using calmcar::xcp::tools::CatalogFocusTarget;
 using calmcar::xcp::tools::CommandHistory;
 using calmcar::xcp::tools::ConfirmationDecision;
 using calmcar::xcp::tools::ConfirmationGate;
 using calmcar::xcp::tools::LatestObservationModel;
+using calmcar::xcp::tools::NextCatalogFocusTarget;
 using calmcar::xcp::tools::NextPreviewFocusTarget;
 using calmcar::xcp::tools::NextViewIndex;
 using calmcar::xcp::tools::PanelViewport;
@@ -94,17 +96,13 @@ TEST(LatestObservationModelTest, EvictsOldestSymbolAtCapacity) {
     EXPECT_EQ(model.Lines()[1], "C=1");
 }
 
-/** @brief 预览焦点的正反向 Tab 均只在三个控件内循环。 */
-TEST(TuiInputModeStateTest, PreviewTabCyclesWithinSearchScopeAndList) {
+/** @brief 预览焦点的正反向 Tab 均只在搜索框与列表两个控件内循环。 */
+TEST(TuiInputModeStateTest, PreviewTabCyclesWithinSearchAndList) {
     EXPECT_EQ(NextPreviewFocusTarget(PreviewFocusTarget::List, false),
               PreviewFocusTarget::Search);
     EXPECT_EQ(NextPreviewFocusTarget(PreviewFocusTarget::Search, false),
-              PreviewFocusTarget::Scope);
-    EXPECT_EQ(NextPreviewFocusTarget(PreviewFocusTarget::Scope, false),
               PreviewFocusTarget::List);
     EXPECT_EQ(NextPreviewFocusTarget(PreviewFocusTarget::List, true),
-              PreviewFocusTarget::Scope);
-    EXPECT_EQ(NextPreviewFocusTarget(PreviewFocusTarget::Scope, true),
               PreviewFocusTarget::Search);
     EXPECT_EQ(NextPreviewFocusTarget(PreviewFocusTarget::Search, true),
               PreviewFocusTarget::List);
@@ -147,6 +145,35 @@ TEST(TuiInputModeStateTest, PreviewShortcutsNeedPreviewViewAndListFocus) {
     EXPECT_TRUE(mode.AllowsPreviewListAction(0, true));
     mode.EnterCommandMode();
     EXPECT_FALSE(mode.AllowsPreviewListAction(0, true));
+}
+
+/** @brief 可标定目录两控件焦点环：搜索框 <-> 列表，不跨入命令框。 */
+TEST(TuiInputModeStateTest, CatalogTabCyclesSearchAndList) {
+    EXPECT_EQ(NextCatalogFocusTarget(CatalogFocusTarget::Search, false),
+              CatalogFocusTarget::List);
+    EXPECT_EQ(NextCatalogFocusTarget(CatalogFocusTarget::List, false),
+              CatalogFocusTarget::Search);
+    EXPECT_EQ(NextCatalogFocusTarget(CatalogFocusTarget::Search, true),
+              CatalogFocusTarget::List);
+    EXPECT_EQ(NextCatalogFocusTarget(CatalogFocusTarget::List, true),
+              CatalogFocusTarget::Search);
+}
+
+/** @brief 变量列表快捷键只放行观测目录/观测名单/可标定目录/标定名单四个视图且需列表聚焦。 */
+TEST(TuiInputModeStateTest, VariableListActionCoversFourVariableViews) {
+    TuiInputModeState mode;
+    for (const int view : {0, 1, 2, 3}) {
+        EXPECT_TRUE(mode.AllowsVariableListAction(view, true));
+        EXPECT_FALSE(mode.AllowsVariableListAction(view, false));
+    }
+    EXPECT_FALSE(mode.AllowsVariableListAction(4, true));
+    EXPECT_FALSE(mode.AllowsVariableListAction(5, true));
+    EXPECT_FALSE(mode.AllowsVariableListAction(-1, true));
+    mode.EnterCommandMode();
+    EXPECT_FALSE(mode.AllowsVariableListAction(0, true));
+    EXPECT_FALSE(mode.AllowsVariableListAction(1, true));
+    EXPECT_FALSE(mode.AllowsVariableListAction(2, true));
+    EXPECT_FALSE(mode.AllowsVariableListAction(3, true));
 }
 
 /** @brief 验证历史浏览后恢复进入历史前的输入草稿。 */

@@ -46,7 +46,10 @@
 #include <ftxui/dom/elements.hpp>
 
 #include "calibration_policy.hpp"
+#include "cli_options.hpp"
 #include "cli_selection.hpp"
+#include "connection_controller.hpp"
+#include "connection_policy.hpp"
 #include "include_resolver.hpp"
 #include "transport_sniff.hpp"
 #include "preview_refresh.hpp"
@@ -170,57 +173,8 @@ using calmcar::xcp::tools::PreviewRow;
 using calmcar::xcp::tools::PreviewRowSource;
 using calmcar::xcp::tools::TuiLayoutMetrics;
 
-struct Options {
-    std::string a2l_path;
-    /**
-     * @brief 受控 A2L 快照根目录。
-     * @details 为空表示使用"可执行文件目录/tmp"；非空时按用户给定路径校验。
-     *          该目录必须只能由本人（及 SYSTEM/管理员）写入，否则快照不可信。
-     */
-    std::string a2l_snapshot_root;
-    std::string host;
-    std::uint16_t port{0};
-    std::string module;
-    std::chrono::milliseconds interval{500};
-    std::string mode{"poll"};
-    bool interval_explicit{false};
-
-    /**
-     * @brief 传输层选择的原始请求（B-T5 §8.1）
-     * @details 这里保存的是**用户原样输入**，尚未与 A2L 事实合并。合并由
-     *          `calmcar::xcp::ResolveTransportSelection()` 完成，
-     *          从而"用户给了什么"与"最终怎么连"可以分开断言。
-     */
-    calmcar::xcp::TransportSelectionRequest transport_request;
-
-    /**
-     * @brief 工程配置文件路径（`-c`/`--config`）。
-     * @details 为空表示本次启动未指定工程配置文件。非空时在命令行解析完成
-     *          之后立即加载该文件，并按"文件提供缺省值、命令行覆盖"的合并
-     *          规则（见计划 §4 的优先级表）得到最终配置。
-     */
-    std::string config_path;
-
-    /**
-     * @brief 是否显式写了 `-c`/`--config`。
-     * @details 用于实现"重复指定即报错"，避免后一个参数静默覆盖前一个，
-     *          这与 `--tcp-profile` 的既有约定保持一致。
-     */
-    bool config_explicit{false};
-
-    /** @brief `--interval-ms` 是否由命令行显式给出（覆盖配置文件） */
-    bool host_explicit{false};
-    /** @brief `--port` 是否由命令行显式给出（覆盖配置文件） */
-    bool port_explicit{false};
-    /** @brief `--module` 是否由命令行显式给出（覆盖配置文件） */
-    bool module_explicit{false};
-    /** @brief `--mode` 是否由命令行显式给出（覆盖配置文件） */
-    bool mode_explicit{false};
-    /** @brief `--transport` 或 `--preset` 是否由命令行显式给出（覆盖配置文件） */
-    bool transport_cli_explicit{false};
-    /** @brief 任一 `--tcp-profile`/`--packet-alignment`/版本号/`--preset` 是否显式给出 */
-    bool transport_detail_explicit{false};
-};
+/** @brief 复用 cli_options.hpp 的选项结构（从 main.cpp 抽出）。 */
+using calmcar::xcp::tools::Options;
 
 void PrintUsage(std::ostream& out) {
     out << "Usage: xcp_master --a2l <path> --host <IPv4> --port <1..65535> "
@@ -264,7 +218,11 @@ void PrintUsage(std::ostream& out) {
            "When --transport is omitted, xcp_master loads the A2L and tries "
            "every declared endpoint (TCP framing candidates first) and keeps "
            "the first one that answers; --transport udp/tcp cancels the sniff "
-           "and keeps the explicit choice.\n";
+           "and keeps the explicit choice.\n"
+           "Interactive connection commands: connect | disconnect | reconnect | "
+           "endpoint [host port] (endpoint can only be changed while "
+           "disconnected); F9 connect/reconnect, F10 disconnect. Startup does "
+           "not connect: press F9 or type connect to start.\n";
 }
 
 bool ParseUnsigned(std::string_view text, std::uint64_t& value) {
@@ -650,22 +608,32 @@ public:
     CliApp(const Options& options,
            const calmcar::xcp::a2l::IA2lDatabase& database,
            calmcar::xcp::IMeasurementDatabase& measurement_database,
-           calmcar::xcp::MeasurementSession& measurement_session,
-           XcpMaster& master,
            std::vector<calmcar::xcp::A2lEventMetadata> events,
            calmcar::xcp::tools::CalibrationPageFacts calibration_page_facts = {},
-           std::optional<calmcar::xcp::tools::EffectiveConnection>
-               effective_connection = std::nullopt)
+           const calmcar::xcp::a2l::A2lBridge* bridge = nullptr,
+           const calmcar::xcp::TrustedA2lSnapshot* a2l_snapshot = nullptr)
         : options_(options),
           database_(database),
           measurement_database_(measurement_database),
-          measurement_session_(measurement_session),
-          master_(master),
           calibration_page_facts_(calibration_page_facts),
-          effective_connection_(std::move(effective_connection)),
-          events_(std::move(events)) {}
+          events_(std::move(events)),
+          bridge_(bridge),
+          a2l_snapshot_(a2l_snapshot) {
+        // 构造后处于 Disconnected，不发起任何 I/O（启动离线进界面）。
+        controller_ =
+            std::make_unique<calmcar::xcp::tools::ConnectionController>(
+                options_, measurement_database_, *bridge_, a2l_snapshot_,
+                [this](const std::string& text) { Say(text); },
+                control_cancel_,
+                [this](const std::string& text, bool control) {
+                    return SubmitInternalCommand(text, control);
+                });
+    }
 
-    ~CliApp() { StopWatch(); }
+    ~CliApp() {
+        StopWatch();
+        if (controller_ != nullptr) controller_->Shutdown();
+    }
 
     /**
      * @brief 创建四层 FTXUI 界面，后台线程串行执行 XCP 命令。
@@ -703,10 +671,6 @@ public:
                 std::nullopt, {}, preview_input_revision_.Capture()));
         };
         auto search_input = Input(&preview_filter_, search_options);
-        MenuOption scope_options = MenuOption::Horizontal();
-        scope_options.on_change = [this] { OnPreviewScopeChanged(); };
-        auto scope_menu = Menu(&preview_scope_labels_, &preview_scope_selected_,
-                               scope_options);
         // 预览列表可能是 198k 行，FTXUI Menu 会为每一行构造元素，
         // 单帧耗时约 170 ms；改用只构造可视行的虚拟菜单。
         auto windowed_preview_menu =
@@ -716,28 +680,53 @@ public:
                     [this] { ActivatePreviewRow(); }});
         preview_menu_typed_ = windowed_preview_menu.get();
         ftxui::Component preview_menu = windowed_preview_menu;
+        // 观测目录只留搜索框 + 列表两控件；"仅采样"职责由独立的观测名单视图承接。
         auto preview_view =
-            Container::Vertical({search_input, scope_menu, preview_menu});
+            Container::Vertical({search_input, preview_menu});
 
-        // 标定视图只读 `calibration_view_labels_`，不需要可聚焦的子组件。
+        // 观测名单视图：只列已加入观测集合的符号，共享预览行模型与展开状态。
+        auto windowed_watched_menu =
+            std::make_shared<calmcar::xcp::tools::WindowedMenu>(
+                &watched_labels_, &watched_selected_,
+                calmcar::xcp::tools::WindowedMenuOptions{
+                    [this] { ActivateWatchedRow(); }});
+        watched_menu_typed_ = windowed_watched_menu.get();
+        ftxui::Component watched_menu = windowed_watched_menu;
+        auto watched_view = Container::Vertical({watched_menu});
+
+        // 可标定目录与观测视图共享同一搜索框，但使用独立行模型与虚拟菜单。
+        auto windowed_catalog_menu =
+            std::make_shared<calmcar::xcp::tools::WindowedMenu>(
+                &catalog_labels_, &catalog_selected_,
+                calmcar::xcp::tools::WindowedMenuOptions{
+                    [this] { ActivateCatalogRow(); }});
+        catalog_menu_typed_ = windowed_catalog_menu.get();
+        ftxui::Component catalog_menu = windowed_catalog_menu;
+        auto catalog_view =
+            Container::Vertical({search_input, catalog_menu});
+        // 标定名单视图只读 `calibration_view_labels_`，不需要可聚焦的子组件。
         auto calibration_view =
             Renderer([this] { return RenderCalibrationPanel(); });
         // Container::Tab 只把事件分发给当前 Tab 里的子组件；切视图时
         // 聚焦必须落在该视图内部的组件上，否则按键（↑↓/Del/F6/F3）
         // 会留在旧视图而不生效。
         preview_view_component_ = preview_view;
+        watched_view_component_ = watched_view;
+        catalog_view_component_ = catalog_view;
         calibration_view_component_ = calibration_view;
-        // 面板号：1=结果，2=日志。视图号 1 已被标定视图占用，
-        // 因此 RenderPanel 内部用 viewport_index = panel + 1 映射滚动窗口。
+        // 面板号：1=结果，2=日志；viewport_index = panel + 1 映射滚动窗口。
         auto result_view = Renderer([this] { return RenderPanel(1U); });
         auto log_view = Renderer([this] { return RenderPanel(2U); });
         auto view_content = Container::Tab(
-            {preview_view, calibration_view, result_view, log_view},
+            {preview_view, watched_view, catalog_view, calibration_view,
+             result_view, log_view},
             &view_selected_);
         MenuOption view_options = MenuOption::Horizontal();
         auto view_menu = Menu(&view_labels_, &view_selected_, view_options);
         view_menu_ = view_menu;
         preview_menu_focus_ = preview_menu;
+        watched_menu_focus_ = watched_menu;
+        catalog_menu_focus_ = catalog_menu;
         result_log_view_component_ = result_view;
 
         InputOption calibration_index_options;
@@ -1012,12 +1001,23 @@ public:
                         ? "Enter执行 | ↑↓历史 | Esc预览 | F2视图 | F5停止"
                         : "Enter 执行 | ↑↓ 命令历史 | Esc 返回预览（保留草稿）"
                           " | F2 切换视图 | F5 停止 | quit 退出";
-            } else if (view_selected_ == 1) {
+            } else if (view_selected_ == 3) {
                 help = compact
                            ? "↑↓选择 | Enter/F4标定 | Del移出 | F6采样 | "
                              "F3详情 | F2视图"
                            : "↑↓ 选择 | Enter/F4 打开标定表单 | Del 移出标定"
                              "名单 | F6 切换观测 | F3 详情 | F2 切换视图";
+            } else if (view_selected_ == 2) {
+                help = compact
+                           ? "Tab焦点 | Enter/F4标定 | F3详情 | F7命令 | F2视图"
+                           : "Tab 目录内焦点 | Enter/F4 打开标定表单并登记 | "
+                             "F3 只读详情 | F7 输入命令 | F2 切换视图";
+            } else if (view_selected_ == 1) {
+                help = compact
+                           ? "↑↓选择 | Enter展开/读取 | F3详情 | F6/Del移出 | "
+                             "F2视图"
+                           : "↑↓ 选择 | Enter 展开/单次读取 | F3 只读详情 | "
+                             "F6/Del 移出观测 | F2 切换视图";
             } else if (view_selected_ != 0) {
                 help = compact ? "F2视图 | F7命令 | PgUp/Dn翻页 | F5停止"
                                : "F2 切换视图 | F7 输入命令 | PgUp/PgDn "
@@ -1032,14 +1032,14 @@ public:
                 help = compact ? "Tab焦点 | Enter搜索 | F7命令 | F5停止"
                                : "Tab 预览内焦点 | Enter 搜索A2L元数据 | "
                                  "F7 输入命令 | F5 停止";
-            } else if (scope_menu->Focused()) {
-                help = compact ? "Tab焦点 | ←→范围 | F7命令 | F5停止"
-                               : "Tab 预览内焦点 | ←→ 选择全部/已采样 | "
-                                 "F7 输入命令 | F5 停止";
             } else {
                 help = compact ? "F2视图 | Tab焦点 | F7命令 | F5停止"
                                : "F2 切换视图 | Tab 在预览内切换焦点 | "
                                  "F7 输入命令 | F5 停止";
+            }
+            // 连接快捷键在任意非模态页面都可用（§8.2）。
+            if (!modal_visible_) {
+                help += compact ? " | F9连 F10断" : " | F9 连接/重连 | F10 断开";
             }
             const auto dimensions =
                 current_layout_.too_small
@@ -1053,8 +1053,7 @@ public:
                     : options_.a2l_path.substr(path_separator + 1U);
             const auto status_bar =
                 vbox({hbox({text("XCP Master") | bold,
-                            text("  |  已连接 " + options_.host + ":" +
-                                 std::to_string(options_.port) + "  |  " +
+                            text("  |  " + controller_->StatusText() + "  |  " +
                                  mode_state + "  |  " + run_state)}),
                       hbox({text("A2L " + a2l_name),
                             // 列表行只显示变量名，模块归属必须在这里说明；
@@ -1062,8 +1061,10 @@ public:
                             text("  |  MODULE " +
                                  (options_.module.empty() ? preview_module_name_
                                                           : options_.module)),
-                            text("  |  候选 " +
-                                 std::to_string(preview_symbols_.size()) +
+                            text("  |  观测 " +
+                                 std::to_string(observation_symbol_count_) +
+                                 " · 可标定 " +
+                                 std::to_string(catalog_symbol_count_) +
                                  "  |  采样集合 " +
                                  std::to_string(watched_count))})});
             // 虚拟菜单需要每帧知道可视行数；窗口位置在此处提前算好，
@@ -1087,18 +1088,77 @@ public:
                     " / " + std::to_string(preview_labels_.size()) + " 行";
             }
             const auto preview_panel =
-                vbox({hbox({text("搜索："), search_input->Render(),
-                            text("  范围："), scope_menu->Render()}),
+                vbox({hbox({text("搜索："), search_input->Render()}),
                       text(preview_status_),
                       text(preview_window_text),
                       preview_menu->Render() | frame |
                           size(HEIGHT, LESS_THAN,
                                static_cast<int>(preview_visible_rows)) |
                           flex});
+            // 可标定目录：共享搜索框，无范围页签，只读可写 CHARACTERISTIC。
+            const auto catalog_visible_rows =
+                std::max<std::size_t>(1U, current_layout_.preview_rows);
+            if (catalog_menu_typed_ != nullptr)
+                catalog_menu_typed_->SetVisibleRows(catalog_visible_rows);
+            const auto catalog_window = calmcar::xcp::tools::ComputePreviewWindow(
+                catalog_labels_.size(),
+                static_cast<std::size_t>(std::max(0, catalog_selected_)),
+                catalog_visible_rows,
+                catalog_menu_typed_ == nullptr
+                    ? 0U
+                    : catalog_menu_typed_->WindowFirstRow());
+            std::string catalog_window_text;
+            if (catalog_window.count > 0U) {
+                catalog_window_text =
+                    "第 " +
+                    std::to_string(catalog_window.first + 1U) + "–" +
+                    std::to_string(catalog_window.first + catalog_window.count) +
+                    " / " + std::to_string(catalog_labels_.size()) + " 行";
+            }
+            const auto catalog_panel =
+                vbox({hbox({text("搜索："), search_input->Render()}),
+                      text(catalog_status_),
+                      text(catalog_window_text),
+                      catalog_menu->Render() | frame |
+                          size(HEIGHT, LESS_THAN,
+                               static_cast<int>(catalog_visible_rows)) |
+                          flex});
+            // 观测名单：只列已加入观测集合的符号，无搜索框；行窗口与虚拟菜单
+            // 的可视行数计算与目录/预览一致。
+            const auto watched_visible_rows =
+                std::max<std::size_t>(1U, current_layout_.preview_rows);
+            if (watched_menu_typed_ != nullptr)
+                watched_menu_typed_->SetVisibleRows(watched_visible_rows);
+            const auto watched_window = calmcar::xcp::tools::ComputePreviewWindow(
+                watched_labels_.size(),
+                static_cast<std::size_t>(std::max(0, watched_selected_)),
+                watched_visible_rows,
+                watched_menu_typed_ == nullptr
+                    ? 0U
+                    : watched_menu_typed_->WindowFirstRow());
+            std::string watched_window_text;
+            if (watched_window.count > 0U) {
+                watched_window_text =
+                    "第 " + std::to_string(watched_window.first + 1U) + "–" +
+                    std::to_string(watched_window.first + watched_window.count) +
+                    " / " + std::to_string(watched_labels_.size()) + " 行";
+            }
+            const auto watched_panel =
+                vbox({text(watched_status_),
+                      text(watched_window_text),
+                      watched_menu->Render() | frame |
+                          size(HEIGHT, LESS_THAN,
+                               static_cast<int>(watched_visible_rows)) |
+                          flex});
             const auto main_panel =
                 vbox({view_menu->Render(), separator(),
-                      (view_selected_ == 0 ? preview_panel
-                                           : view_content->Render()) |
+                      (view_selected_ == 0
+                           ? preview_panel
+                           : view_selected_ == 1
+                                 ? watched_panel
+                                 : view_selected_ == 2
+                                       ? catalog_panel
+                                       : view_content->Render()) |
                           flex});
             auto frame_element =
                 vbox({status_bar, main_panel | flex, separator(),
@@ -1115,12 +1175,14 @@ public:
             return frame_element;
         });
         auto ui = Modal(renderer, modal_pages, &modal_visible_);
-        ui = CatchEvent(ui, [this, command_input, search_input, scope_menu,
-                             preview_menu, view_menu](Event event) {
+        ui = CatchEvent(ui, [this, command_input, search_input,
+                             preview_menu, watched_menu, catalog_menu,
+                             view_menu](Event event) {
             if (modal_visible_) {
                 if (event == Event::F2 || event == Event::F3 ||
                     event == Event::F4 || event == Event::F6 ||
-                    event == Event::F7)
+                    event == Event::F7 || event == Event::F9 ||
+                    event == Event::F10)
                     return true;
                 if (event == Event::F5) {
                     if (variable_modal_.Page() ==
@@ -1159,6 +1221,16 @@ public:
                 SubmitCommand("stop");
                 return true;
             }
+            // 连接生命周期快捷键（§8.2）：F9 连接/重连，F10 断开。
+            if (event == Event::F9) {
+                SubmitCommand(controller_->IsConnected() ? "reconnect"
+                                                         : "connect");
+                return true;
+            }
+            if (event == Event::F10) {
+                SubmitCommand("disconnect");
+                return true;
+            }
             if (event == Event::F7) {
                 input_mode_.EnterCommandMode();
                 command_input->TakeFocus();
@@ -1171,9 +1243,9 @@ public:
                 }
                 return true;
             }
-            // 标定视图是独立列表：↑↓ 选择，Enter/F4 打开标定表单，
+            // 标定名单视图（视图 3）是独立列表：↑↓ 选择，Enter/F4 打开标定表单，
             // Del 移出名单，F6 切换采样，F3 只读详情。
-            if (!input_mode_.InCommandMode() && view_selected_ == 1) {
+            if (!input_mode_.InCommandMode() && view_selected_ == 3) {
                 if (event == Event::ArrowUp || event == Event::ArrowDown) {
                     std::lock_guard lock(output_mutex_);
                     const int row_count =
@@ -1202,8 +1274,9 @@ public:
                     return true;
                 }
             }
-            if (input_mode_.AllowsPreviewListAction(view_selected_,
-                                                    preview_menu->Focused())) {
+            if (input_mode_.AllowsVariableListAction(view_selected_,
+                                                      preview_menu->Focused()) &&
+                view_selected_ == 0) {
                 if (event == Event::F6) {
                     TogglePreviewWatch();
                     return true;
@@ -1217,15 +1290,76 @@ public:
                     return true;
                 }
             }
-            // 菜单自身会消费 Tab，因此由顶层显式实现预览三控件环路。
+            // 可标定目录（视图 2）：F4/Enter 打开标定表单并自动登记；F6 拒绝；
+            // F3 打开只读详情。
+            if (input_mode_.AllowsVariableListAction(view_selected_,
+                                                      catalog_menu->Focused()) &&
+                view_selected_ == 2) {
+                if (event == Event::F6) {
+                    Say("可标定目录不支持 F6 观测采样；请切到观测目录视图选择 "
+                        "MEASUREMENT。");
+                    return true;
+                }
+                if (event == Event::F4) {
+                    ActivateCatalogRow();
+                    return true;
+                }
+                if (event == Event::F3) {
+                    OpenCatalogDetails();
+                    return true;
+                }
+            }
+            // 观测名单（视图 1）：Enter 展开/单次读取由虚拟菜单 on_enter 承接；
+            // F3 只读详情；F6/Del 移出观测集合（DAQ 运行期由 Remove 内部拒绝）。
+            if (input_mode_.AllowsVariableListAction(view_selected_,
+                                                      watched_menu->Focused()) &&
+                view_selected_ == 1) {
+                if (event == Event::F6 || event == Event::Delete ||
+                    event == Event::Backspace) {
+                    RemoveWatchedRow();
+                    return true;
+                }
+                if (event == Event::F3) {
+                    OpenWatchedDetails();
+                    return true;
+                }
+            }
+            // 观测名单只有一个可聚焦控件（列表）：Tab 保持列表焦点，不跨入命令框。
+            if (!input_mode_.InCommandMode() && view_selected_ == 1 &&
+                (event == Event::Tab || event == Event::TabReverse)) {
+                watched_menu->TakeFocus();
+                return true;
+            }
+            // 可标定目录两控件环路：搜索框 <-> 列表，不跨入命令框。
+            if (!input_mode_.InCommandMode() && view_selected_ == 2 &&
+                (event == Event::Tab || event == Event::TabReverse)) {
+                using calmcar::xcp::tools::CatalogFocusTarget;
+                auto current = CatalogFocusTarget::List;
+                if (search_input->Focused())
+                    current = CatalogFocusTarget::Search;
+                else if (!catalog_menu->Focused()) {
+                    catalog_menu->TakeFocus();
+                    return true;
+                }
+                const auto next = calmcar::xcp::tools::NextCatalogFocusTarget(
+                    current, event == Event::TabReverse);
+                switch (next) {
+                    case CatalogFocusTarget::Search:
+                        search_input->TakeFocus();
+                        break;
+                    case CatalogFocusTarget::List:
+                        catalog_menu->TakeFocus();
+                        break;
+                }
+                return true;
+            }
+            // 菜单自身会消费 Tab，因此由顶层显式实现预览两控件环路。
             if (!input_mode_.InCommandMode() && view_selected_ == 0 &&
                 (event == Event::Tab || event == Event::TabReverse)) {
                 using calmcar::xcp::tools::PreviewFocusTarget;
                 auto current = PreviewFocusTarget::List;
                 if (search_input->Focused())
                     current = PreviewFocusTarget::Search;
-                else if (scope_menu->Focused())
-                    current = PreviewFocusTarget::Scope;
                 else if (!preview_menu->Focused()) {
                     preview_menu->TakeFocus();
                     return true;
@@ -1235,9 +1369,6 @@ public:
                 switch (next) {
                     case PreviewFocusTarget::Search:
                         search_input->TakeFocus();
-                        break;
-                    case PreviewFocusTarget::Scope:
-                        scope_menu->TakeFocus();
                         break;
                     case PreviewFocusTarget::List:
                         preview_menu->TakeFocus();
@@ -1253,6 +1384,36 @@ public:
                         static_cast<int>(std::max<std::size_t>(
                             1U, current_layout_.preview_rows));
                     const int row_count =
+                        static_cast<int>(watched_labels_.size());
+                    const int target =
+                        watched_selected_ +
+                        (event == Event::PageUp ? -step : step);
+                    watched_selected_ =
+                        calmcar::xcp::tools::ClampCalibrationSelection(
+                            target, static_cast<std::size_t>(row_count));
+                    return true;
+                }
+                if (view_selected_ == 2) {
+                    std::lock_guard lock(output_mutex_);
+                    const auto step =
+                        static_cast<int>(std::max<std::size_t>(
+                            1U, current_layout_.preview_rows));
+                    const int row_count =
+                        static_cast<int>(catalog_labels_.size());
+                    const int target =
+                        catalog_selected_ +
+                        (event == Event::PageUp ? -step : step);
+                    catalog_selected_ =
+                        calmcar::xcp::tools::ClampCalibrationSelection(
+                            target, static_cast<std::size_t>(row_count));
+                    return true;
+                }
+                if (view_selected_ == 3) {
+                    std::lock_guard lock(output_mutex_);
+                    const auto step =
+                        static_cast<int>(std::max<std::size_t>(
+                            1U, current_layout_.preview_rows));
+                    const int row_count =
                         static_cast<int>(calibration_view_rows_.size());
                     const int target =
                         calibration_view_selected_ +
@@ -1263,11 +1424,11 @@ public:
                     return true;
                 }
                 std::lock_guard lock(output_mutex_);
-                // 面板号与视图号错开：视图 2=结果 / 3=日志，面板 1 / 2。
+                // 面板号与视图号错开：视图 4=结果 / 5=日志，面板 1 / 2。
                 const auto view =
-                    static_cast<std::size_t>(view_selected_) - 1U;
+                    static_cast<std::size_t>(view_selected_) - 3U;
                 const auto total =
-                    view_selected_ == 2
+                    view_selected_ == 4
                         ? (listing_active_ ? listing_rows_.size()
                                            : result_lines_.Size())
                         : log_lines_.Size();
@@ -1292,8 +1453,10 @@ public:
             if (event == Event::F2) {
                 view_selected_ = calmcar::xcp::tools::NextViewIndex(
                     view_selected_, view_labels_.size());
-                // 标定视图按需重建：进入时才扫描名单与观测模型。
-                if (view_selected_ == 1) RebuildCalibrationView();
+                // 名单/目录视图按需重建：进入时才扫描名单与观测模型。
+                if (view_selected_ == 3) RebuildCalibrationView();
+                if (view_selected_ == 2) RebuildCatalogLabels();
+                if (view_selected_ == 1) RebuildWatchedLabels();
                 if (!input_mode_.InCommandMode()) TakeFocusForView();
                 return true;
             }
@@ -1377,7 +1540,10 @@ public:
         }
         // 预置发生在 `Run()` 之前，此时还没有界面；但视图数据与名单必须
         // 同步，否则第一帧里「标定」页仍是空名单（本轮报障的直接现象）。
-        if (calibrate_added > 0) RebuildCalibrationView();
+        if (calibrate_added > 0) {
+            RebuildCalibrationView();
+            RebuildCatalogLabels();
+        }
         // 汇总一行，便于对照文件内容判断是哪一步丢的：
         // 文件里有 N 项 -> A2L 命中并准入 M 项 -> 实际加入名单 K 项。
         notes.push_back("观测清单 " + std::to_string(observe.size()) +
@@ -1603,12 +1769,20 @@ private:
                 else view_menu_->TakeFocus();
                 break;
             case 1:
+                if (watched_menu_focus_) watched_menu_focus_->TakeFocus();
+                else view_menu_->TakeFocus();
+                break;
+            case 2:
+                if (catalog_menu_focus_) catalog_menu_focus_->TakeFocus();
+                else view_menu_->TakeFocus();
+                break;
+            case 3:
                 if (calibration_view_component_)
                     calibration_view_component_->TakeFocus();
                 else view_menu_->TakeFocus();
                 break;
-            case 2:
-            case 3:
+            case 4:
+            case 5:
                 if (result_log_view_component_)
                     result_log_view_component_->TakeFocus();
                 else view_menu_->TakeFocus();
@@ -1680,6 +1854,7 @@ private:
         }
         Say("已移出标定名单: " + name);
         RebuildCalibrationView();
+        RebuildCatalogLabels();
     }
 
     /** @brief 标定视图里 F6：把该符号加入/移出周期采样集合。 */
@@ -1737,6 +1912,7 @@ private:
         preview_visible_names_.clear();
         preview_visible_index_.clear();
         preview_rows_.clear();
+        observation_symbol_count_ = 0;
         std::vector<PreviewRowSource> row_sources;
         std::unordered_map<
             std::string,
@@ -1748,10 +1924,13 @@ private:
         std::lock_guard watched_lock(watched_mutex_);
         for (const auto& symbol : preview_symbols_) {
             const auto name = QualifiedName(symbol);
+            // 可标定变量已迁到「可标定目录」视图，观测视图只留观测集合。
+            if (calmcar::xcp::tools::ClassifySymbolForDisplay(symbol) ==
+                calmcar::xcp::tools::SymbolDisplayCategory::Calibratable)
+                continue;
+            ++observation_symbol_count_;
             const bool watched = std::find(watched_.begin(), watched_.end(),
                                            name) != watched_.end();
-            // 标定量已迁到独立的「标定」视图，这里只保留全部/仅采样两档。
-            if (preview_scope_selected_ == 1 && !watched) continue;
             const auto sample = observation_model_.Find(name);
             const bool expanded = expanded_preview_names_.contains(name);
             const bool has_sample = sample.has_value() && sample->has_value;
@@ -1840,7 +2019,7 @@ private:
         const std::string active_filter =
             preview_active_filter_.empty() ? "*" : preview_active_filter_;
         preview_status_ = "结果筛选 " + active_filter + "：匹配 " +
-                          std::to_string(preview_symbols_.size()) +
+                          std::to_string(observation_symbol_count_) +
                           " 个变量；当前显示 " +
                           std::to_string(preview_rows_.size()) +
                           " 行 | Enter 展开/读取，F3 详情，F4 标定，F6 "
@@ -1849,9 +2028,314 @@ private:
             preview_status_ += " | 搜索框是未提交草稿";
         // 性能日志：候选数、展开后的行数与真实耗时一并记录，便于定位 A2L 规模影响。
         LIBXCP_LOG_INFO(
-            "UI 整表重建耗时 {:.1f} ms（候选 {} 个 / 展开后 {} 行 / 范围 {}）",
-            stopwatch.ElapsedMs(), preview_symbols_.size(), preview_rows_.size(),
-            preview_scope_selected_ == 1 ? "仅采样" : "全部");
+            "UI 整表重建耗时 {:.1f} ms（候选 {} 个 / 展开后 {} 行）",
+            stopwatch.ElapsedMs(), preview_symbols_.size(),
+            preview_rows_.size());
+    }
+
+    /**
+     * @brief 重建「可标定目录」的行数据与菜单文本。
+     * @details 只列静态写入资格成立的 CHARACTERISTIC；行格式：
+     *          `name | 值[单位] | 已登记(若已登记) | 类型短标签`。
+     */
+    void RebuildCatalogLabels() {
+        std::lock_guard lock(output_mutex_);
+        std::lock_guard watched_lock(watched_mutex_);
+        // clear 必须在锁内：worker 线程 calmark 路径会调用本函数，
+        // 与 UI 线程读 catalog_labels_ 存在竞态窗口。
+        catalog_labels_.clear();
+        catalog_symbols_index_.clear();
+        catalog_row_by_name_.clear();
+        for (std::size_t index = 0; index < preview_symbols_.size(); ++index) {
+            const auto& symbol = preview_symbols_[index];
+            if (calmcar::xcp::tools::ClassifySymbolForDisplay(symbol) !=
+                calmcar::xcp::tools::SymbolDisplayCategory::Calibratable)
+                continue;
+            const auto name = QualifiedName(symbol);
+            const auto registered =
+                std::find(calibrate_names_.begin(), calibrate_names_.end(),
+                          name) != calibrate_names_.end();
+            const auto sample = observation_model_.Find(name);
+            catalog_symbols_index_.emplace(name, index);
+            catalog_row_by_name_.emplace(name, catalog_labels_.size());
+            catalog_labels_.push_back(
+                FormatCatalogLabel(symbol, sample, registered));
+        }
+        catalog_symbol_count_ = catalog_symbols_index_.size();
+        if (catalog_labels_.empty()) {
+            catalog_row_by_name_.clear();
+            catalog_labels_.push_back(
+                "（没有可写的标定量；只读特性在观测目录视图）");
+        }
+        catalog_selected_ = calmcar::xcp::tools::ClampCalibrationSelection(
+            catalog_selected_, catalog_labels_.size());
+        const std::string active_filter =
+            preview_active_filter_.empty() ? "*" : preview_active_filter_;
+        catalog_status_ = "结果筛选 " + active_filter + "：匹配 " +
+                          std::to_string(catalog_symbol_count_) +
+                          " 个可标定变量；当前显示 " +
+                          std::to_string(catalog_symbol_count_) +
+                          " 行 | Enter/F4 打开标定表单并自动登记，F3 详情";
+        if (preview_filter_ != preview_active_filter_)
+            catalog_status_ += " | 搜索框是未提交草稿";
+    }
+
+    /** @brief 格式化可标定目录的一行。 */
+    std::string FormatCatalogLabel(
+        const SymbolInfo& symbol,
+        const std::optional<calmcar::xcp::tools::ObservationSnapshot>& sample,
+        bool registered) const {
+        const auto name = QualifiedName(symbol);
+        std::string value = "—";
+        if (sample.has_value() && sample->has_value && !sample->is_array) {
+            value = sample->value;
+            if (!symbol.conversion.unit.empty())
+                value += " " + symbol.conversion.unit;
+            if (sample->stale) value += "（旧值）";
+            if (sample->stopped) value += "（已停止）";
+        }
+        std::string label = name + " | " + value;
+        if (registered) label += " | 已登记";
+        label += " | " + calmcar::xcp::tools::FormatSymbolTypeLabel(
+                            symbol, KindName(symbol),
+                            current_layout_.compact);
+        return label;
+    }
+
+    /** @brief 可标定目录里对选中行按 Enter/F4：打开标定表单并自动登记。 */
+    void ActivateCatalogRow() {
+        // 锁内只复制选中行标签，放锁后再打开表单：
+        // OpenCalibrationFor 内部会再次获取 output_mutex_（Say/Rebuild*），
+        // 持锁跨越会自死锁（非递归锁）。与观测视图 OpenCalibration 模式一致。
+        std::string label;
+        {
+            std::lock_guard lock(output_mutex_);
+            if (catalog_selected_ < 0 ||
+                static_cast<std::size_t>(catalog_selected_) >=
+                    catalog_labels_.size())
+                return;
+            label = catalog_labels_[catalog_selected_];
+        }
+        // 由标签反查符号名：占位行不含 " | "，返回空则不动作。
+        const auto name = calmcar::xcp::tools::CatalogRowSymbolName(label);
+        if (!name.has_value()) return;
+        OpenCalibrationFor(*name);
+    }
+
+    /** @brief 可标定目录里按 F3：打开只读详情。 */
+    void OpenCatalogDetails() {
+        // 同 ActivateCatalogRow：锁内复制标签，放锁后再打开详情，
+        // 避免 OpenDetailsFor 失败分支经 Say 重入 output_mutex_ 自死锁。
+        std::string label;
+        {
+            std::lock_guard lock(output_mutex_);
+            if (catalog_selected_ < 0 ||
+                static_cast<std::size_t>(catalog_selected_) >=
+                    catalog_labels_.size())
+                return;
+            label = catalog_labels_[catalog_selected_];
+        }
+        const auto name = calmcar::xcp::tools::CatalogRowSymbolName(label);
+        if (!name.has_value()) return;
+        OpenDetailsFor(*name);
+    }
+
+    /**
+     * @brief 重建「观测名单」视图的行数据与菜单文本。
+     * @details 只列已加入观测集合（watched_）且分类为 Observation 的符号；
+     *          共享预览行模型（BuildPreviewRows/FormatPreviewRowLabel）与展开
+     *          状态（expanded_preview_names_）：任一视图展开数组，另一视图同步。
+     *          锁序与 RebuildPreviewLabels 一致：output_mutex_ → watched_mutex_。
+     *          只由 UI 线程调用（F2 进入、搜索应用、刷新闭包、展开切换）。
+     */
+    void RebuildWatchedLabels() {
+        const auto old_selected_row =
+            watched_selected_ >= 0 &&
+                    static_cast<std::size_t>(watched_selected_) <
+                        watched_rows_.size()
+                ? watched_rows_[watched_selected_]
+                : PreviewRow{};
+        const auto old_selected_index = watched_selected_;
+        std::vector<PreviewRowSource> row_sources;
+        std::unordered_map<
+            std::string,
+            std::optional<calmcar::xcp::tools::ObservationSnapshot>>
+            samples_by_name;
+        std::unordered_map<std::string, std::string> read_reasons_by_name;
+        std::size_t watched_symbol_count = 0;
+        {
+            std::lock_guard lock(output_mutex_);
+            std::lock_guard watched_lock(watched_mutex_);
+            watched_labels_.clear();
+            watched_rows_.clear();
+            for (const auto& symbol : preview_symbols_) {
+                if (calmcar::xcp::tools::ClassifySymbolForDisplay(symbol) !=
+                    calmcar::xcp::tools::SymbolDisplayCategory::Observation)
+                    continue;
+                const auto name = QualifiedName(symbol);
+                if (std::find(watched_.begin(), watched_.end(), name) ==
+                    watched_.end())
+                    continue;
+                ++watched_symbol_count;
+                const auto sample = observation_model_.Find(name);
+                const bool expanded = expanded_preview_names_.contains(name);
+                const bool has_sample =
+                    sample.has_value() && sample->has_value;
+                const auto read_reason = PreviewReadUnsupportedReason(symbol);
+                // 名单行全部是已采样符号：单次读取只在 POLL/DAQ 都停止时允许。
+                const bool manual_read_available =
+                    !watching_.load() && !DaqRunning() && read_reason.empty();
+                row_sources.push_back(
+                    {name, expanded, has_sample,
+                     has_sample && sample->is_array,
+                     has_sample && sample->is_array
+                         ? sample->array_values.size()
+                         : 0U,
+                     !symbol.dimensions.empty(), manual_read_available});
+                samples_by_name.emplace(name, sample);
+                read_reasons_by_name.emplace(name, read_reason);
+            }
+            watched_rows_ = BuildPreviewRows(row_sources);
+            // 行索引与标签同批生成：观测更新只重算该符号占据的行。
+            watched_row_index_.Rebuild(watched_rows_);
+            for (const auto& row : watched_rows_) {
+                const auto symbol_index =
+                    preview_symbol_index_.find(row.symbol_name);
+                const SymbolInfo* symbol =
+                    symbol_index == preview_symbol_index_.end()
+                        ? nullptr
+                        : &preview_symbols_[symbol_index->second];
+                const auto sample_it = samples_by_name.find(row.symbol_name);
+                const auto reason_it =
+                    read_reasons_by_name.find(row.symbol_name);
+                const std::optional<calmcar::xcp::tools::ObservationSnapshot>
+                    sample = sample_it == samples_by_name.end()
+                                 ? std::nullopt
+                                 : sample_it->second;
+                const std::string read_reason =
+                    reason_it == read_reasons_by_name.end()
+                        ? std::string()
+                        : reason_it->second;
+                watched_labels_.push_back(FormatPreviewRowLabel(
+                    row, symbol, sample, true, read_reason));
+            }
+            // 空名单也留一个不可操作的占位行，保持列表可聚焦。
+            if (watched_labels_.empty())
+                watched_labels_.push_back(
+                    "（尚未选择观测变量；在观测目录按 F6 加入）");
+            // 选中行按行身份保留，与预览重建策略一致。
+            const auto same_row = [&](const PreviewRow& candidate) {
+                return candidate.symbol_name == old_selected_row.symbol_name &&
+                       candidate.is_child == old_selected_row.is_child &&
+                       candidate.is_read_action ==
+                           old_selected_row.is_read_action &&
+                       candidate.is_placeholder ==
+                           old_selected_row.is_placeholder &&
+                       candidate.element_index ==
+                           old_selected_row.element_index;
+            };
+            auto retained = std::find_if(watched_rows_.begin(),
+                                         watched_rows_.end(), same_row);
+            if (retained == watched_rows_.end()) {
+                retained = std::find_if(
+                    watched_rows_.begin(), watched_rows_.end(),
+                    [&](const PreviewRow& candidate) {
+                        return !candidate.is_child &&
+                               candidate.symbol_name ==
+                                   old_selected_row.symbol_name;
+                    });
+            }
+            if (retained != watched_rows_.end()) {
+                watched_selected_ = static_cast<int>(
+                    std::distance(watched_rows_.begin(), retained));
+            } else {
+                watched_selected_ =
+                    watched_labels_.empty()
+                        ? 0
+                        : std::clamp(
+                              old_selected_index, 0,
+                              static_cast<int>(watched_labels_.size() - 1U));
+            }
+            const auto run_state = daq_running_.load() ? "DAQ 采样中"
+                                   : watching_.load()  ? "POLL 采样中"
+                                                       : "已停止";
+            watched_status_ =
+                "观测名单 " + std::to_string(watched_symbol_count) + " 项 · " +
+                run_state + " | Enter 展开/读取，F3 详情，F6/Del 移出";
+        }
+        // 预置/搜索应用可能发生在界面创建之前；只准备数据，不发重绘事件。
+        if (screen_) screen_->PostEvent(ftxui::Event::Custom);
+    }
+
+    /** @brief 观测名单 Enter：展开/折叠父行，或对读取动作行发起单次读取。 */
+    void ActivateWatchedRow() {
+        // 锁内复制行映射，放锁后再分派：展开/读取路径会重新获取 output_mutex_。
+        PreviewRow row;
+        {
+            std::lock_guard lock(output_mutex_);
+            if (watched_selected_ < 0 ||
+                static_cast<std::size_t>(watched_selected_) >=
+                    watched_rows_.size())
+                return;
+            row = watched_rows_[watched_selected_];
+        }
+        if (row.symbol_name.empty()) return;
+        switch (calmcar::xcp::tools::ActionForPreviewRow(row)) {
+            case calmcar::xcp::tools::PreviewRowAction::ToggleExpansion:
+                ToggleWatchedExpansion(row.symbol_name);
+                break;
+            case calmcar::xcp::tools::PreviewRowAction::ReadOnce:
+                SubmitPreviewReadOnce(row.symbol_name);
+                break;
+            case calmcar::xcp::tools::PreviewRowAction::Ignore:
+                break;
+        }
+    }
+
+    /**
+     * @brief 观测名单的展开切换：与观测目录共享 expanded_preview_names_。
+     * @param name 要展开/折叠的符号规范名。
+     * @details 展开状态变化后同步重建两个视图，保持父/子行布局一致。
+     */
+    void ToggleWatchedExpansion(const std::string& name) {
+        const auto [expanded, inserted] = expanded_preview_names_.insert(name);
+        if (!inserted) expanded_preview_names_.erase(expanded);
+        RebuildPreviewLabels();
+        RebuildWatchedLabels();
+        if (screen_) screen_->PostEvent(ftxui::Event::Custom);
+    }
+
+    /** @brief 观测名单 F6/Del：把选中行符号移出观测集合。 */
+    void RemoveWatchedRow() {
+        // 锁内复制符号名，放锁后再调 Remove：Remove 经 Say/刷新路径重入锁。
+        std::string name;
+        {
+            std::lock_guard lock(output_mutex_);
+            if (watched_selected_ < 0 ||
+                static_cast<std::size_t>(watched_selected_) >=
+                    watched_rows_.size())
+                return;
+            name = watched_rows_[watched_selected_].symbol_name;
+        }
+        if (name.empty()) return;
+        // DAQ 运行期拒绝与提示由 Remove 内部处理；移出后经刷新闭包重建两视图。
+        Remove(name);
+    }
+
+    /** @brief 观测名单 F3：打开只读详情。 */
+    void OpenWatchedDetails() {
+        // 同 RemoveWatchedRow：锁内复制、放锁后打开详情，避免 Say 重入锁自死锁。
+        std::string name;
+        {
+            std::lock_guard lock(output_mutex_);
+            if (watched_selected_ < 0 ||
+                static_cast<std::size_t>(watched_selected_) >=
+                    watched_rows_.size())
+                return;
+            name = watched_rows_[watched_selected_].symbol_name;
+        }
+        if (name.empty()) return;
+        OpenDetailsFor(name);
     }
 
     /** @brief 保存一次成功样本；保留最近值并刷新预览行。 */
@@ -1864,7 +2348,8 @@ private:
             observation_model_.UpdateValue(name, value, status, timestamp);
         }
         RequestPreviewRefresh(name);
-        if (view_selected_ == 1) RebuildCalibrationView();
+        // 观测名单行走增量刷新（UpdatePreviewLabel），无需逐样本整表重建。
+        if (view_selected_ == 3) RebuildCalibrationView();
         if (screen_) screen_->PostEvent(ftxui::Event::Custom);
     }
 
@@ -1904,6 +2389,16 @@ private:
         const bool watched =
             std::find(watched_.begin(), watched_.end(), name) != watched_.end();
         const auto sample = observation_model_.Find(name);
+        // 可标定目录也走同一增量刷新：该符号在目录行中时同步刷新其行。
+        if (const auto row_it = catalog_row_by_name_.find(name);
+            row_it != catalog_row_by_name_.end() &&
+            row_it->second < catalog_labels_.size()) {
+            const bool registered =
+                std::find(calibrate_names_.begin(), calibrate_names_.end(),
+                          name) != calibrate_names_.end();
+            catalog_labels_[row_it->second] =
+                FormatCatalogLabel(symbol, sample, registered);
+        }
         const auto read_reason = PreviewReadUnsupportedReason(symbol);
         static_cast<void>(calmcar::xcp::tools::RefreshPreviewRows(
             preview_labels_, preview_row_index_, name,
@@ -1911,10 +2406,14 @@ private:
                 return FormatPreviewRowLabel(preview_rows_[row_index], &symbol,
                                              sample, watched, read_reason);
             }));
+        // 观测名单也走同一增量刷新：行索引覆盖该符号的父行与全部子行。
+        static_cast<void>(calmcar::xcp::tools::RefreshPreviewRows(
+            watched_labels_, watched_row_index_, name,
+            [&](std::size_t row_index) {
+                return FormatPreviewRowLabel(watched_rows_[row_index], &symbol,
+                                             sample, watched, read_reason);
+            }));
     }
-
-    /** @brief 处理“全部/仅采样”范围切换。 */
-    void OnPreviewScopeChanged() { RebuildPreviewLabels(); }
 
     /** @brief 在预览列表中原位展开或折叠当前父变量行。 */
     void TogglePreviewExpansion() {
@@ -1927,6 +2426,8 @@ private:
             expanded_preview_names_.insert(row.symbol_name);
         if (!inserted) expanded_preview_names_.erase(expanded);
         RebuildPreviewLabels();
+        // 展开状态与观测名单共享：同步重建名单视图保持布局一致。
+        RebuildWatchedLabels();
         if (screen_) screen_->PostEvent(ftxui::Event::Custom);
     }
 
@@ -2031,7 +2532,9 @@ private:
      */
     void MarkCalibrationOnOpen(const std::optional<SymbolInfo>& symbol) {
         if (!symbol.has_value()) return;
-        if (!calmcar::xcp::tools::SymbolWriteUnsupportedReason(*symbol).empty())
+        // 准入与可标定目录同一静态判据（含固定轴 CURVE）。
+        if (calmcar::xcp::tools::ClassifySymbolForDisplay(*symbol) !=
+            calmcar::xcp::tools::SymbolDisplayCategory::Calibratable)
             return;
         const auto canonical = QualifiedName(*symbol);
         {
@@ -2043,6 +2546,7 @@ private:
         }
         Say("已登记标定对象: " + canonical);
         RebuildCalibrationView();
+        RebuildCatalogLabels();
     }
 
     /**
@@ -2168,9 +2672,11 @@ private:
                 preview_refresh_pending_.clear();
                 preview_refresh_posted_.store(false);
             }
-            if (rebuild)
+            if (rebuild) {
                 RebuildPreviewLabels();
-            else
+                // 观测集合成员变化（watch/unwatch/F6/Del）经此路径同步名单视图。
+                RebuildWatchedLabels();
+            } else
                 for (const auto& name : names) UpdatePreviewLabel(name);
             bool pending = false;
             {
@@ -2248,6 +2754,34 @@ private:
         return true;
     }
 
+    /**
+     * @brief 内部控制命令入队桥（健康监控线程 → worker）：不经 UI 线程、不弹提示。
+     * @param command 内部命令文本（`__probe__` / `__link_lost__`）。
+     * @param control 是否 control 类（不可被忙拒绝、push_front、置取消标志）。
+     * @return 受理返回 true；worker 停止/普通命令忙时返回 false。
+     * @details 由 ConnectionController 的 submit_command 回调在健康线程调用。
+     */
+    bool SubmitInternalCommand(const std::string& command, bool control) {
+        if (worker_stop_.load()) return false;
+        {
+            std::lock_guard lock(command_queue_mutex_);
+            CommandRequest request;
+            request.text = command;
+            if (control) {
+                control_cancel_.store(true);
+                confirmation_gate_.Cancel();
+                command_queue_.push_front(std::move(request));
+            } else {
+                // 探活是低优先级内部命令：忙时不排队、不计失败（§6.4）。
+                if (worker_busy_.load() || !command_queue_.empty()) return false;
+                command_queue_.push_back(std::move(request));
+            }
+        }
+        command_cv_.notify_one();
+        if (screen_) screen_->PostEvent(ftxui::Event::Custom);
+        return true;
+    }
+
     /** @brief 后台串行执行命令和需要确认的操作。 */
     void CommandLoop() {
         while (true) {
@@ -2272,6 +2806,11 @@ private:
                 Say("命令执行异常: " + std::string(e.what()));
             } catch (...) {
                 Say("命令执行发生未知异常。");
+            }
+            // 用户命令成功即活性证据：清零健康探活的连续失败计数（§6.4）。
+            if (keep_running && controller_->IsConnected() &&
+                request.text.rfind("__", 0) != 0) {
+                controller_->RecordProbeSuccess();
             }
             worker_busy_.store(false);
             if (!keep_running) {
@@ -2537,6 +3076,8 @@ private:
         // 性能观测：应用结果含建索引与整表重建，是搜索后那一跳的主要成本。
         const PerfStopwatch stopwatch;
         RebuildPreviewLabels();
+        RebuildCatalogLabels();
+        RebuildWatchedLabels();
         LIBXCP_LOG_INFO("UI 应用搜索结果耗时 {:.1f} ms（{} 个候选，筛选 {}）",
                         stopwatch.ElapsedMs(), preview_symbols_.size(),
                         preview_active_filter_.empty() ? "*"
@@ -2599,6 +3140,84 @@ private:
             " 个 MEASUREMENT/CHARACTERISTIC 详情候选；详情页标明可读写范围。");
     }
 
+    /**
+     * @brief `connect` 命令：建立连接并在需要时自动恢复采样（§6.2）。
+     * @details 只在 worker 线程调用；连接失败不退出界面。
+     */
+    void ConnectCommand() {
+        if (!controller_->Connect()) return;
+        profile_configured_ = false;
+        if (resume_pending_) {
+            resume_pending_ = false;
+            StartWatch(true);
+        }
+    }
+
+    /**
+     * @brief `disconnect` 命令：停采样 → 断开 → 记住自动恢复意图（§6.2）。
+     * @details 若断开前在采样则 resume_pending_ 置位，供下次连接自动恢复。
+     */
+    void DisconnectCommand() {
+        const bool was_sampling = DaqRunning() || watching_.load();
+        StopWatch();
+        controller_->Disconnect();
+        if (was_sampling) resume_pending_ = true;
+    }
+
+    /**
+     * @brief `reconnect` 命令：断开后重新连接，并在需要时自动恢复采样（§6.2）。
+     * @details 未连接时等价 connect；连接失败保留 resume_pending_。
+     */
+    void ReconnectCommand() {
+        const bool was_sampling = DaqRunning() || watching_.load();
+        StopWatch();
+        controller_->Disconnect();
+        if (was_sampling) resume_pending_ = true;
+        if (!controller_->Connect()) return;
+        profile_configured_ = false;
+        if (resume_pending_) {
+            resume_pending_ = false;
+            StartWatch(true);
+        }
+    }
+
+    /**
+     * @brief `endpoint [host port]` 命令：查看或更新待生效端点（§7）。
+     * @param input 已读到命令名之后的输入流（可能是空参数列表）。
+     * @details 修改仅在 Disconnected 状态生效（由 controller_->SetEndpoint 门控）。
+     */
+    void EndpointCommand(std::istringstream& input) {
+        std::vector<std::string> args;
+        std::string token;
+        while (input >> token) args.push_back(token);
+        if (args.empty()) {
+            Say("连接状态: " + controller_->StatusText());
+            const auto& pending = controller_->PendingRequest();
+            if (pending.host.has_value() && pending.port.has_value()) {
+                Say("待生效端点: " + *pending.host + ":" +
+                    std::to_string(*pending.port));
+            } else {
+                Say("待生效端点: 待嗅探/A2L");
+            }
+            const auto& effective = controller_->Effective();
+            if (effective.has_value()) {
+                Say("最近生效端点: " + effective->host + ":" +
+                    std::to_string(effective->port) + "（" +
+                    (effective->transport == "tcp" ? "TCP" : "UDP") + "）");
+            } else {
+                Say("最近生效端点: 无");
+            }
+            Say("修改用法: endpoint <host> <port>（仅未连接时可用）");
+            return;
+        }
+        const auto parsed = calmcar::xcp::tools::ParseEndpointArguments(args);
+        if (!parsed.ok) {
+            Say("端点参数无效：" + parsed.error);
+            return;
+        }
+        (void)controller_->SetEndpoint(parsed.host, parsed.port);
+    }
+
     bool Execute(const CommandRequest& request) {
         const auto& line = request.text;
         std::istringstream input(line);
@@ -2609,6 +3228,44 @@ private:
             std::lock_guard lock(output_mutex_);
             if (listing_active_) viewport_.FollowBottom(2);
             listing_active_ = false;
+        }
+        if (command == "__probe__") {
+            // 健康探活（§6.4）：仅已连接时执行；GET_STATUS 只读、DAQ 运行中安全。
+            if (controller_->IsConnected() && controller_->HasSession()) {
+                try {
+                    static_cast<void>(controller_->Master().QueryStatus());
+                    controller_->RecordProbeSuccess();
+                } catch (const std::exception& error) {
+                    controller_->RecordProbeFailure(error.what());
+                } catch (...) {
+                    controller_->RecordProbeFailure("未知探活异常");
+                }
+            }
+            return true;
+        }
+        if (command == "__link_lost__") {
+            // 异常断开清理（§6.4）：先停采样，再释放连接对象并记自动恢复意图。
+            const bool was_sampling = DaqRunning() || watching_.load();
+            StopWatch();
+            controller_->ReleaseAfterLoss();
+            if (was_sampling) resume_pending_ = true;
+            return true;
+        }
+        if (command == "connect") {
+            ConnectCommand();
+            return true;
+        }
+        if (command == "disconnect") {
+            DisconnectCommand();
+            return true;
+        }
+        if (command == "reconnect") {
+            ReconnectCommand();
+            return true;
+        }
+        if (command == "endpoint") {
+            EndpointCommand(input);
+            return true;
         }
         if (command == "quit" || command == "exit") return false;
         if (command == "previewread") {
@@ -2685,6 +3342,9 @@ private:
             "| read <name> | watch | stop | write <name> <value> | find "
             "[pattern] | quit；变量预览 Enter 展开/折叠，F3 只读详情，"
             "F4 标定、F6 观测成员，F7 进入命令、Esc 返回预览。");
+        Say("连接：connect 建立连接 | disconnect 断开（保留名单/配置）| "
+            "reconnect 断开重连 | endpoint [host port] 查看/修改待生效端点"
+            "（仅未连接时可改）；F9 连接/重连，F10 断开。");
         Say("工程配置：calmark <name> 登记标定对象（只登记不写入）、"
             "calunmark <name> 取消登记、callist 查看标定名单、"
             "save [path] 保存工程配置文件（缺省存到可执行文件目录）。");
@@ -2964,6 +3624,7 @@ private:
         }
         Say(added ? "已登记标定对象: " + canonical
                   : "该变量已在标定名单: " + canonical);
+        if (added) RebuildCatalogLabels();
     }
 
     /**
@@ -2990,6 +3651,7 @@ private:
         }
         Say(removed ? "已取消标定对象: " + canonical
                     : "该变量不在标定名单: " + canonical);
+        if (removed) RebuildCatalogLabels();
     }
 
     /** @brief 列出当前标定名单（按登记顺序）。 */
@@ -3032,11 +3694,11 @@ private:
             Say("无法推导默认保存路径（A2L 路径为空）；请用 save <path> 指定。");
             return;
         }
-        // 保存的是**运行时实际生效值**：连接段取自 `effective_connection_`
-        // （Connect() 成功后由 main() 组装），它记录了嗅探胜出的 Wire Profile、
+        // 保存的是**运行时实际生效值**：连接段取自 controller_->Effective()
+        // （Connect() 成功后由连接控制器组装），它记录了嗅探胜出的 Wire Profile、
         // 实际对齐位宽与有权威证据的 PL/TL 版本。
-        // 退化路径：若尚未连上（理论上 save 只在 TUI 里可用，连接失败时根本
-        // 到不了界面），退回用户输入请求，此时版本号必然为 null。
+        // 退化路径：若尚未连上（save 是离线可用命令），退回用户输入的待生效
+        // 请求（控制器 pending_request_），此时版本号必然为 null。
         calmcar::xcp::tools::ProjectFile file;
         file.a2l_path = options_.a2l_path;
         file.observe = WatchedSnapshot();
@@ -3054,12 +3716,12 @@ private:
         if (!options_.a2l_snapshot_root.empty()) {
             file.connection.a2l_snapshot_root = options_.a2l_snapshot_root;
         }
-        if (effective_connection_.has_value()) {
-            calmcar::xcp::tools::ConnectionFromEffective(*effective_connection_,
-                                                         file.connection);
+        if (controller_->Effective().has_value()) {
+            calmcar::xcp::tools::ConnectionFromEffective(
+                *controller_->Effective(), file.connection);
         } else {
-            calmcar::xcp::tools::ConnectionFromRequest(options_.transport_request,
-                                                       file.connection);
+            calmcar::xcp::tools::ConnectionFromRequest(
+                controller_->PendingRequest(), file.connection);
         }
         const auto text = calmcar::xcp::tools::ProjectFileToJson(file);
         std::string error;
@@ -3092,10 +3754,25 @@ private:
     }
 
 
+    /**
+     * @brief 连接门控：未连接时输出友好提示并拒绝需要连接的操作（§8.4）。
+     * @param action 被拒绝的操作说明（中文短语，如「读取变量」）。
+     * @return 已连接且有会话返回 true；否则 Say 提示并返回 false。
+     */
+    bool RequireConnection(const std::string& action) const {
+        if (controller_ != nullptr && controller_->IsConnected() &&
+            controller_->HasSession()) {
+            return true;
+        }
+        Say("未连接；无法" + action + "。请先 connect（F9）。");
+        return false;
+    }
+
     /** @brief 执行标定表单读取并更新其状态显示。 */
     void ReadCalibration(
         const calmcar::xcp::tools::CalibrationSelection::Snapshot& selection,
         std::optional<std::uint64_t> element_index = std::nullopt) {
+        if (!RequireConnection("读取标定值")) return;
         if (!CalibrationSelectionMatches(selection)) {
             Say("标定选择已改变，取消旧读取请求。");
             return;
@@ -3157,6 +3834,7 @@ private:
 
     /** @brief 从展开预览行执行一次性POLL读取，不触碰标定表单。 */
     void ReadPreviewOnce(const std::string& name) {
+        if (!RequireConnection("读取变量")) return;
         const auto timestamp = LocalTimestamp();
         if (DaqRunning()) {
             RecordObservationFailure(name, "DAQ运行中；不能执行单次读取。",
@@ -3197,6 +3875,7 @@ private:
 
     /** @brief 执行命令行读操作并显示结果。 */
     void Read(const std::string& name) {
+        if (!RequireConnection("读取变量")) return;
         if (DaqRunning()) {
             Say("DAQ 运行期间不能手动 read；请先 stop。");
             return;
@@ -3230,7 +3909,7 @@ private:
     /** @brief 持有XCP命令互斥锁时读取并换算一个标量元素。 */
     std::optional<PhysicalValue> ReadPhysicalLocked(
         const SymbolInfo& symbol, std::optional<std::uint64_t> element_index) {
-        const auto session = master_.GetSessionParameters();
+        const auto session = controller_->Master().GetSessionParameters();
         const auto ag =
             static_cast<std::size_t>(session.connect.address_granularity);
         const auto reason =
@@ -3252,7 +3931,7 @@ private:
             address += *element_index * stride;
         }
         try {
-            Bytes raw = master_.ReadMemoryBytes(
+            Bytes raw = controller_->Master().ReadMemoryBytes(
                 static_cast<Address>(address),
                 static_cast<AddressExtension>(symbol.address_extension),
                 static_cast<ByteCount>(symbol.element_size_bytes));
@@ -3312,7 +3991,7 @@ private:
                 error = std::string(operation) + "数组页范围验证失败。";
                 return std::nullopt;
             }
-            const auto session = master_.GetSessionParameters();
+            const auto session = controller_->Master().GetSessionParameters();
             const auto ag =
                 static_cast<std::size_t>(session.connect.address_granularity);
             const auto range_reason =
@@ -3342,7 +4021,7 @@ private:
             try {
                 std::lock_guard command_lock(command_mutex_);
                 if (cancelled()) return std::nullopt;
-                raw = master_.ReadMemoryBytes(
+                raw = controller_->Master().ReadMemoryBytes(
                     static_cast<Address>(address),
                     static_cast<AddressExtension>(symbol.address_extension),
                     static_cast<ByteCount>(byte_count));
@@ -3401,7 +4080,7 @@ private:
         }
         const std::uint8_t segment_number =
             has_page_facts ? symbol.memory_segment->segment_number : 0U;
-        const auto active_page = master_.GetCalPage(
+        const auto active_page = controller_->Master().GetCalPage(
             calmcar::xcp::CalPageAccessMode::Xcp, segment_number);
         if (!active_page.has_value()) {
             // 有段页事实却查不到活动页属于真问题；无事实时只是"该 ECU 不支持页",
@@ -3410,7 +4089,7 @@ private:
         }
         if (calibration_page_facts_.declares_get_page_info) {
             const auto page_info =
-                master_.GetPageInfo(segment_number, active_page->page);
+                controller_->Master().GetPageInfo(segment_number, active_page->page);
             if (!page_info.has_value())
                 return has_page_facts ? "无法查询XCP PAGE_PROPERTIES，拒绝写入"
                                      : std::string{};
@@ -3446,6 +4125,11 @@ private:
             selection = std::nullopt,
         std::optional<std::uint64_t> element_index = std::nullopt) {
         const bool from_calibration_view = selection.has_value();
+        if (!RequireConnection("写入变量")) {
+            if (from_calibration_view)
+                UpdateCalibrationState(*selection, "未连接；请先 connect（F9）");
+            return;
+        }
         if (selection && !CalibrationSelectionMatches(*selection)) {
             Say("标定选择已改变，取消旧写入请求。");
             return;
@@ -3498,7 +4182,7 @@ private:
             Say("目标值不可编码: " + encoded.ErrorInfo().message);
             return;
         }
-        const auto session = master_.GetSessionParameters();
+        const auto session = controller_->Master().GetSessionParameters();
         const auto ag =
             static_cast<std::size_t>(session.connect.address_granularity);
         const auto encoded_reason =
@@ -3608,7 +4292,7 @@ private:
                     } else if (!calmcar::xcp::tools::SendIfConfirmed(
                                    confirmation_gate_, *ticket, control_cancel_,
                                    [&] {
-                                       master_.WriteMemoryBytes(
+                                       controller_->Master().WriteMemoryBytes(
                                            static_cast<Address>(write_address),
                                            static_cast<AddressExtension>(
                                                symbol.address_extension),
@@ -3747,9 +4431,10 @@ private:
                watched_.end();
     }
 
-    void StartWatch() {
+    void StartWatch(bool auto_resume = false) {
+        if (!RequireConnection("watch")) return;
         if (options_.mode == "daq") {
-            StartDaqWatch();
+            StartDaqWatch(auto_resume);
             return;
         }
         if (watching_.load()) {
@@ -3831,7 +4516,7 @@ private:
             " ms）。");
     }
 
-    void StartDaqWatch() {
+    void StartDaqWatch(bool auto_resume = false) {
         if (DaqRunning()) {
             Say("DAQ 已运行。");
             return;
@@ -3884,7 +4569,7 @@ private:
                 selected_events.push_back(*event);
         }
 
-        const auto session = master_.GetSessionParameters();
+        const auto session = controller_->Master().GetSessionParameters();
         std::size_t timestamp_bytes = 0;
         std::size_t identification_bytes = 1;
         MeasurementDaqCapabilities daq_entry_capabilities{};
@@ -3892,12 +4577,12 @@ private:
         {
             // DTO 布局由从站上报的识别字段模式自动决定，无需预先声明厂商。
             auto profile =
-                BuildMeasurementRuntimeProfile(master_, selected_events);
+                BuildMeasurementRuntimeProfile(controller_->Master(), selected_events);
             if (!profile.HasValue()) {
                 const std::string& reason = profile.ErrorInfo().message;
                 // 结构化提示：附带从站上报的 DTO 标识与时间戳事实，便于定位。
                 std::string facts;
-                const auto processor = master_.QueryDaqProcessorInfo();
+                const auto processor = controller_->Master().QueryDaqProcessorInfo();
                 if (processor.has_value()) {
                     facts = "；从站 DAQ_KEY_BYTE=0x" +
                             [&processor] {
@@ -3945,32 +4630,45 @@ private:
             return;
         }
 
-        Say("警告：开始 DAQ 将发送 FREE_DAQ，清除 Slave 当前全部动态 DAQ "
-            "配置（不可恢复）。");
-        const auto ticket = Confirm(
-            "即将 FREE_DAQ 清空 ECU 所有动态 DAQ 配置（不可恢复）；识别字段模式 " +
-            std::to_string(static_cast<int>(
-                runtime_profile->identification_field_type)) +
-            "（头长 " + std::to_string(identification_bytes) + " 字节），观测变量 " +
-            std::to_string(names.size()) +
-            " 个。能力查询及布局检查已通过。继续? [Y/N]");
-        if (!ticket) {
-            Say("已取消；没有发送 FREE_DAQ。");
-            return;
+        std::optional<calmcar::xcp::tools::ConfirmationGate::Ticket> ticket;
+        if (auto_resume) {
+            // 自动恢复：断开前已授权 FREE_DAQ，不创建确认票据（§6.3）。
+            Say("自动恢复采样：重发 FREE_DAQ（断开前已授权）。");
+        } else {
+            Say("警告：开始 DAQ 将发送 FREE_DAQ，清除 Slave 当前全部动态 DAQ "
+                "配置（不可恢复）。");
+            ticket = Confirm(
+                "即将 FREE_DAQ 清空 ECU 所有动态 DAQ 配置（不可恢复）；识别字段模式 " +
+                std::to_string(static_cast<int>(
+                    runtime_profile->identification_field_type)) +
+                "（头长 " + std::to_string(identification_bytes) + " 字节），观测变量 " +
+                std::to_string(names.size()) +
+                " 个。能力查询及布局检查已通过。继续? [Y/N]");
+            if (!ticket) {
+                Say("已取消；没有发送 FREE_DAQ。");
+                return;
+            }
         }
 
         bool samples_pending = false;
         try {
             if (!profile_configured_) {
-                ApplyMeasurementRuntimeProfile(measurement_session_,
+                ApplyMeasurementRuntimeProfile(controller_->Session(),
                                                *runtime_profile);
                 profile_configured_ = true;
             }
-            measurement_session_.Clear();
-            for (const auto& name : names) measurement_session_.Add(name);
-            if (!calmcar::xcp::tools::SendIfConfirmed(
-                    confirmation_gate_, *ticket, control_cancel_,
-                    [this] { measurement_session_.Prepare(); })) {
+            controller_->Session().Clear();
+            for (const auto& name : names) controller_->Session().Add(name);
+            if (auto_resume) {
+                // 自动恢复无确认票据：Prepare 前仍查取消标志。
+                if (control_cancel_.load() || worker_stop_.load()) {
+                    Say("已收到停止请求；未发送 FREE_DAQ。");
+                    return;
+                }
+                controller_->Session().Prepare();
+            } else if (!calmcar::xcp::tools::SendIfConfirmed(
+                           confirmation_gate_, *ticket, control_cancel_,
+                           [this] { controller_->Session().Prepare(); })) {
                 Say("FREE_DAQ 前许可已撤销；未发送破坏性配置命令。");
                 return;
             }
@@ -3987,7 +4685,7 @@ private:
                 frame_output_stop_ = false;
             }
             frame_output_thread_ = std::thread([this] { FrameOutputLoop(); });
-            measurement_session_.Start(
+            controller_->Session().Start(
                 [this](const MeasurementFrame& frame) { EnqueueFrame(frame); });
             daq_running_.store(true);
             Say("DAQ 已启动；输入 stop + Enter 停止。");
@@ -4090,11 +4788,16 @@ private:
 
     void StopWatch() {
         if (options_.mode == "daq") {
-            const bool was_running =
-                daq_running_.exchange(false) || measurement_session_.Running();
-            if (measurement_session_.Running()) {
+            // 未连接/已断开时没有会话对象（异常断开后也要能安全 stop）。
+            const bool has_session = controller_ != nullptr &&
+                                     controller_->HasSession();
+            const bool session_running =
+                has_session && controller_->Session().Running();
+            const bool was_running = daq_running_.exchange(false) ||
+                                     session_running;
+            if (session_running) {
                 try {
-                    measurement_session_.Stop();
+                    controller_->Session().Stop();
                 } catch (const std::exception& e) {
                     Say("DAQ 停止错误: " + std::string(e.what()));
                 }
@@ -4166,13 +4869,8 @@ private:
     const Options& options_;
     const calmcar::xcp::a2l::IA2lDatabase& database_;
     calmcar::xcp::IMeasurementDatabase& measurement_database_;
-    MeasurementSession& measurement_session_;
-    XcpMaster& master_;
     /** @brief A2L 声明的标定页命令能力（决定运行时是否查询 GET_CAL_PAGE/GET_PAGE_INFO）。 */
     calmcar::xcp::tools::CalibrationPageFacts calibration_page_facts_;
-    /** @brief 连上 ECU 后实际生效的连接参数；`save` 以它为写入来源。 */
-    std::optional<calmcar::xcp::tools::EffectiveConnection>
-        effective_connection_;
     std::vector<A2lEventMetadata> events_;
     mutable std::mutex output_mutex_;
     std::mutex command_mutex_;
@@ -4274,10 +4972,18 @@ private:
     ftxui::Component view_menu_;
     /** @brief 变量预览视图组件；用于切回预览时恢复列表焦点。 */
     ftxui::Component preview_menu_focus_;
-    /** @brief 预览视图容器（搜索框 + 范围页签 + 列表）。 */
+    /** @brief 预览视图容器（搜索框 + 列表）。 */
     ftxui::Component preview_view_component_;
-    /** @brief 标定视图组件（只有 Renderer，无内部可聚焦子组件）。 */
+    /** @brief 观测名单视图容器（只有虚拟菜单一个可聚焦子组件）。 */
+    ftxui::Component watched_view_component_;
+    /** @brief 观测名单列表组件；用于 F2 切到名单视图时恢复列表焦点。 */
+    ftxui::Component watched_menu_focus_;
+    /** @brief 标定名单视图组件（只有 Renderer，无内部可聚焦子组件）。 */
     ftxui::Component calibration_view_component_;
+    /** @brief 可标定目录视图容器（搜索框 + 目录列表）。 */
+    ftxui::Component catalog_view_component_;
+    /** @brief 可标定目录列表组件；用于 F2 切到目录视图时恢复列表焦点。 */
+    ftxui::Component catalog_menu_focus_;
     /** @brief 命令结果/日志视图组件；两者共用同一滚动面板实现。 */
     ftxui::Component result_log_view_component_;
     /**
@@ -4288,15 +4994,41 @@ private:
     std::unique_ptr<calmcar::xcp::tools::CalibrationViewFormatter>
         calibration_view_formatter_{
             std::make_unique<calmcar::xcp::tools::DefaultCalibrationViewFormatter>()};
-    /** @brief 顶部四视图标签：预览 / 标定 / 结果 / 日志。 */
-    std::vector<std::string> view_labels_{"变量预览", "标定", "命令结果", "日志"};
-    /** @brief 变量预览范围筛选：0=全部变量，1=仅采样。 */
-    std::vector<std::string> preview_scope_labels_{"全部变量", "仅采样"};
+    /** @brief 顶部六视图标签：观测目录 / 观测名单 / 可标定目录 / 标定名单 / 结果 / 日志。 */
+    std::vector<std::string> view_labels_{"观测目录", "观测名单", "可标定目录",
+                                          "标定名单", "命令结果", "日志"};
+    /** @brief 当前搜索候选集中观测变量（MEASUREMENT + 只读特性）数量。 */
+    std::size_t observation_symbol_count_{0};
+    /** @brief 当前搜索候选集中可标定变量数量。 */
+    std::size_t catalog_symbol_count_{0};
+    /** @brief 可标定目录虚拟菜单行文本。 */
+    std::vector<std::string> catalog_labels_{"（正在加载A2L变量…）"};
+    /** @brief 可标定目录当前选中行。 */
+    int catalog_selected_{0};
+    /** @brief 可标定目录行状态提示。 */
+    std::string catalog_status_{"正在加载A2L变量…"};
+    /** @brief 目录内符号名 → 行在 `preview_symbols_` 中的索引。 */
+    std::unordered_map<std::string, std::size_t> catalog_symbols_index_;
+    /** @brief 目录内符号名 → 行号，用于采样增量刷新。 */
+    std::unordered_map<std::string, std::size_t> catalog_row_by_name_;
+    /** @brief 可标定目录虚拟菜单的裸指针（控件由 FTXUI 持有）。 */
+    calmcar::xcp::tools::WindowedMenu* catalog_menu_typed_{nullptr};
+    /** @brief 观测名单菜单文本；空名单时是一条提示行。 */
+    std::vector<std::string> watched_labels_{"（正在加载A2L变量…）"};
+    /** @brief 观测名单当前选中行。 */
+    int watched_selected_{0};
+    /** @brief 观测名单的行数据（与 `watched_labels_` 一一对应）。 */
+    std::vector<PreviewRow> watched_rows_;
+    /** @brief 观测名单行索引：规范名到其全部分行行号，用于增量刷新。 */
+    calmcar::xcp::tools::PreviewRowIndex watched_row_index_;
+    /** @brief 观测名单状态提示（名单规模与采样运行态）。 */
+    std::string watched_status_{"正在加载A2L变量…"};
+    /** @brief 观测名单虚拟菜单的裸指针（控件由 FTXUI 持有）。 */
+    calmcar::xcp::tools::WindowedMenu* watched_menu_typed_{nullptr};
     calmcar::xcp::tools::TuiInputModeState
-        input_mode_;                /**< 显式预览/命令输入模式及事件隔离。 */
-    int view_selected_{0}; /**< 当前选中视图：0=预览，1=标定，2=结果，3=日志。 */
+        input_mode_; /**< 显式预览/命令输入模式及事件隔离。 */
+    int view_selected_{0}; /**< 当前选中视图：0=观测目录，1=观测名单，2=可标定目录，3=标定名单，4=结果，5=日志。 */
     int preview_selected_{0};       /**< 当前变量预览菜单行。 */
-    int preview_scope_selected_{0}; /**< 0=全部变量，1=仅采样。 */
     std::string preview_filter_;    /**< 当前变量名搜索输入框草稿。 */
     std::string preview_active_filter_; /**< 当前结果使用的实际筛选。 */
     calmcar::xcp::tools::SearchInputRevision
@@ -4329,50 +5061,20 @@ private:
         false}; /**< 当前是否正在处理一条业务命令。 */
     calmcar::xcp::tools::ConfirmationGate
         confirmation_gate_; /**< 单次危险操作的确认状态。 */
+    /** @brief 连接生命周期控制器（状态机 + 对象所有权 + 连接流水线 + 健康监控）。 */
+    std::unique_ptr<calmcar::xcp::tools::ConnectionController> controller_;
+    /** @brief A2L 桥接对象（寿命覆盖 CliApp；连接流水线取 A2L 传输事实用）。 */
+    const calmcar::xcp::a2l::A2lBridge* bridge_{nullptr};
+    /** @brief 受控 A2L 快照（可为空；连接流水线做 TCP alignment 原文核对用）。 */
+    const calmcar::xcp::TrustedA2lSnapshot* a2l_snapshot_{nullptr};
+    /**
+     * @brief 断开前是否在采样（下次成功连接自动恢复采样）。
+     * @details 主动断开与异常断开都置位；连接成功并消费后清零，失败不丢。
+     */
+    bool resume_pending_{false};
 };
 
 
-/**
- * @brief 把 A2L 的某一类传输层端点归纳为嗅探计划的输入摘要
- *
- * @param info A2L 的 `IF_DATA XCP` 事实
- * @param kind 需要归纳的传输层类别
- * @return 该类的端点摘要；未声明时 `declared` 为 false
- *
- * @details 这里只做"桥接层结构 → 纯逻辑声明列表"的映射，判歧义的规则
- *          全部在 `SummarizeA2lEndpoints()` 里（可单测）：
- *          - 四要素（host / port / 对齐 / TL 版本）去重后不止一个就置
- *            `ambiguous`，由调用方给出"请显式指定端点"的诊断，而不是替
- *            用户猜一个——连错实例不会报错，只会连到另一台 ECU；
- *          - 只有一条记录但 `instance_count > 1` 时同样 fail closed；
- *          - 对齐只取**显式声明**值，未声明时归一化为 0（不假定 8 bit）。
- *
- * @note 不复用 `A2lTransportFacts`：后者还带着 TCP alignment 的原文核对
- *       结论，属于解析阶段职责，不应渗进嗅探阶段；这里只借用它的
- *       "四要素"判定口径，保证两个阶段对同一份 A2L 给出同样的结论。
- */
-calmcar::xcp::tools::A2lEndpointSummary SummarizeA2lEndpoint(
-    const calmcar::xcp::a2l::IfDataXcpInfo& info,
-    calmcar::xcp::a2l::TransportEndpoint::Kind kind) {
-  std::vector<calmcar::xcp::tools::A2lEndpointDeclaration> declarations;
-  for (const auto& endpoint : info.transports) {
-    if (endpoint.kind != kind) continue;
-    calmcar::xcp::tools::A2lEndpointDeclaration declaration;
-    declaration.host = endpoint.remote_host;
-    declaration.port = endpoint.remote_port;
-    declaration.transport_layer_version = endpoint.version;
-    // 未显式声明的对齐不得当成 "8 bit" 事实：归一化为 0 后参与去重，
-    // 与核心 A2lTransportFacts 的口径一致。
-    if (endpoint.packet_alignment_declared && endpoint.packet_alignment != 0U) {
-      declaration.packet_alignment_bits = endpoint.packet_alignment;
-    }
-    declaration.instance_count =
-        endpoint.instance_count == 0U ? 1U : endpoint.instance_count;
-    declarations.push_back(std::move(declaration));
-  }
-  return calmcar::xcp::tools::SummarizeA2lEndpoints(declarations,
-                                                   info.ambiguous);
-}
 
 }  // namespace
 
@@ -4498,8 +5200,6 @@ int main(int argc, char** argv) {
     }
     calmcar::xcp::EventBoundMeasurementDatabase event_bound_database(
         a2l_measurement_database, std::move(event_bindings));
-    calmcar::xcp::MeasurementSession measurement_session(event_bound_database);
-
     std::vector<A2lEventMetadata> event_metadata;
     if (const auto* xcp_info = bridge->XcpInfo();
         xcp_info != nullptr && !xcp_info->ambiguous) {
@@ -4512,649 +5212,30 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ---- 传输层嗅探（计划 §9 / 实施步骤 T5）------------------------------
-    // 只有"用户没有显式指定传输层类别"时才嗅探。显式 `--transport` 表达的
-    // 是部署意图，用嗅探去推翻它只会让人以为是 bug（计划 §9.9）。
-    // 显式 `--transport tcp` 但未给 Profile 的情况，已在解析参数时隐含
-    // `--tcp-profile auto`，由下方的 auto 分支只嗅 TCP 候选。
-    if (!options->transport_request.transport_explicit) {
-        calmcar::xcp::tools::A2lEndpointSummary tcp_summary;
-        calmcar::xcp::tools::A2lEndpointSummary udp_summary;
-        if (const auto* sniff_info = bridge->XcpInfo();
-            sniff_info != nullptr) {
-            tcp_summary = SummarizeA2lEndpoint(
-                *sniff_info,
-                calmcar::xcp::a2l::TransportEndpoint::Kind::TcpIp);
-            udp_summary = SummarizeA2lEndpoint(
-                *sniff_info,
-                calmcar::xcp::a2l::TransportEndpoint::Kind::UdpIp);
-            if (sniff_info->ambiguous) {
-                std::cerr << "A2L 的 IF_DATA XCP 存在歧义（多 MODULE 且未给出 "
-                             "--module）：端点不作为嗅探依据。\n";
-            }
-        }
-        const auto plan = calmcar::xcp::tools::BuildDualSniffPlan(
-            tcp_summary, udp_summary, options->transport_request.host,
-            options->transport_request.port,
-            calmcar::xcp::tools::SniffScope::Dual);
-        if (plan.empty()) {
-            // 一个候选都没有，说明"端点根本没配全"，不是"对端全部拒绝"：
-            // 前者该查参数与 A2L，后者该查线路参数，退出码必须能区分。
-            std::cerr << "没有可用于连接的端点：命令行未给出 --host/--port，"
-                         "A2L 也未声明 XCP_ON_TCP_IP / XCP_ON_UDP_IP。\n";
-            return calmcar::xcp::tools::kAutoNegotiationNoEndpoint;
-        }
-        // 判定谓词：TCP 走候选验证组件（含协议层三态），UDP 新建一条连接
-        // 做 CONNECT 域内校验。判据必须与 TCP 侧一致——否则"能收包"会把
-        // 完全无关的服务端也判成成功。
-        const calmcar::xcp::tools::SniffAttemptFn sniff_attempt =
-            [](const calmcar::xcp::tools::SniffPlanEntry& entry)
-            -> calmcar::xcp::FramingVerificationResult {
-            calmcar::xcp::FramingVerificationResult verdict;
-            const auto start = std::chrono::steady_clock::now();
-            const auto elapsed = [&start]() {
-                return static_cast<long long>(
-                    std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now() - start)
-                        .count());
-            };
-            // UDP 分支的三态判定要看"连接是否已建立"：同一条错误在
-            // "连不上"与"连上后被拒"里含义完全不同（见 ClassifyFramingFailure）。
-            bool udp_connected = false;
-            try {
-                if (entry.transport == calmcar::xcp::TransportKind::Tcp) {
-                    if (!entry.candidate.has_value()) {
-                        verdict.reason = "TCP 条目缺少帧布局候选";
-                        verdict.elapsed_ms = elapsed();
-                        return verdict;
-                    }
-                    calmcar::xcp::TcpFramingProbeConfig probe;
-                    probe.host = entry.host;
-                    probe.port = entry.port;
-                    probe.connect_timeout_ms = 3000U;
-                    probe.command_timeout_ms = 1000U;
-                    return calmcar::xcp::VerifyTcpFramingCandidate(
-                        probe, *entry.candidate);
-                }
-                // UDP 没有帧布局概念，只有对齐：嗅探阶段一律按 8 bit 试，
-                // 16/32 bit 的对齐由 A2L 证据在解析阶段决定。
-                calmcar::xcp::UdpTransportConfig udp_config;
-                udp_config.remote_host = entry.host;
-                udp_config.remote_port = entry.port;
-                udp_config.packet_alignment =
-                    calmcar::xcp::PacketAlignment::Bit8;
-                // 预算与 VerifyTcpFramingCandidate() 保持一致：不重试、不自动
-                // 探测版本、命令/恢复超时同为 1000 ms。默认的 2 次重试会让
-                // "对端不回话"的候选拖到数秒，整轮嗅探看起来像卡住；版本
-                // 探测则会把与"能否完成基本往返"无关的失败混进结论。
-                calmcar::xcp::XcpMasterOptions sniff_options;
-                sniff_options.timeouts.command_timeout =
-                    std::chrono::milliseconds(1000);
-                sniff_options.timeouts.synch_timeout =
-                    std::chrono::milliseconds(1000);
-                sniff_options.timeouts.max_retries = 0;
-                sniff_options.autodetect_version = false;
-                auto candidate_master =
-                    std::make_unique<calmcar::xcp::XcpMaster>(
-                        std::make_unique<calmcar::xcp::UdpTransport>(
-                            udp_config),
-                        sniff_options);
-                candidate_master->Connect();
-                udp_connected = true;
-                // 与 TCP 侧同一条判据：连续两次往返才说明对端真的在工作，
-                // 单次 CONNECT 成功可能只是碰上一个畸形应答。
-                (void)candidate_master->QueryStatus();
-                const auto session =
-                    candidate_master->GetSessionParameters().connect;
-                if (session.max_cto < 8U) {
-                    verdict.reason = "CONNECT 后的 MAX_CTO 小于 8";
-                } else if (session.max_dto < 8U) {
-                    verdict.reason = "CONNECT 后的 MAX_DTO 小于 8";
-                } else if (session.protocol_layer_version != 1U) {
-                    verdict.reason = "CONNECT 的 PL 主版本不是 1";
-                } else if (session.transport_layer_version != 1U) {
-                    verdict.reason = "CONNECT 的 TL 主版本不是 1";
-                } else {
-                    verdict.verdict =
-                        calmcar::xcp::FramingVerdict::Accepted;
-                }
-                // 结论已定就显式断开：正式会话随后另建连接，绝不复用本次
-                // 试连。断开失败不改变结论，连接由析构兜底关闭。
-                try {
-                    candidate_master->Disconnect();
-                } catch (const std::exception&) {
-                    // 故意吞掉：结论以"能否完成往返"为准
-                }
-            } catch (const calmcar::xcp::XcpException& error) {
-                // 复用 TCP 侧的三态分类：超时/传输异常不等于"对端拒绝"。
-                // 若一律记 Rejected，退出码 3 会把"端口写错"误导成"对端
-                // 不支持 XCP"，而 4 才是"去查地址/端口/从站是否在跑"。
-                verdict.verdict = calmcar::xcp::ClassifyFramingFailure(
-                    error.Category(), udp_connected);
-                verdict.reason = error.what();
-            } catch (const std::exception& error) {
-                // 非 XCP 异常（socket 层直接抛）不足以证明对端拒绝，按未决
-                // 记录，避免把环境故障说成"对端拒绝"。
-                verdict.verdict = calmcar::xcp::FramingVerdict::Inconclusive;
-                verdict.reason = error.what();
-            }
-            verdict.elapsed_ms = elapsed();
-            return verdict;
-        };
-        std::cout << "传输层嗅探：" << plan.size()
-                  << " 个候选依次试连，首个合法响应即采用\n";
-        const auto sniff_result =
-            calmcar::xcp::tools::SniffTransport(plan, sniff_attempt);
-        for (const auto& item : sniff_result.attempts) {
-            std::cout << "  试连 "
-                      << calmcar::xcp::tools::DescribeSniffEntry(item.entry)
-                      << "："
-                      << calmcar::xcp::FramingVerdictName(item.verdict)
-                      << "，耗时 " << item.elapsed_ms << " ms";
-            if (!item.reason.empty()) {
-                std::cout << "，原因：" << item.reason;
-            }
-            std::cout << '\n';
-        }
-        if (!sniff_result.Succeeded()) {
-            std::cerr << sniff_result.FailureReport() << '\n';
-            return calmcar::xcp::tools::SniffExitCode(sniff_result);
-        }
-        const auto& winner = *sniff_result.selected;
-        options->transport_request.transport = winner.transport;
-        if (winner.transport == calmcar::xcp::TransportKind::Tcp) {
-            // 布局已被端到端验证：固化为显式请求，后续解析与建连不再走
-            // auto 分支（正式会话另建连接，绝不复用试连连接，计划 C1）。
-            options->transport_request.tcp_profile = winner.candidate->profile;
-            options->transport_request.tcp_profile_auto = false;
-            options->transport_request.tcp_profile_auto_legacy = false;
-            options->transport_request.packet_alignment_bits =
-                static_cast<std::uint8_t>(winner.candidate->alignment);
-        }
-        // 端点不在此处回填：若来自 A2L，交给 ResolveTransportSelection()
-        // 走 A2L 分支，`endpoint_source` 才能如实记为 A2l 而不是 Cli。
-        std::cout << "嗅探结论：使用 "
-                  << calmcar::xcp::tools::SniffTransportName(winner.transport)
-                  << " " << winner.host << ":" << winner.port;
-        if (winner.endpoint_from_a2l) {
-            std::cout << "（端点取自 A2L）";
-        }
-        std::cout << '\n';
+    // ---- 标定页能力（P2）-------------------------------------------------
+    // 页命令是否可用由 A2L 的 OPTIONAL_CMD 决定：Slave 明确声明不支持的命令
+    // 不该在每次写入时再去试探（那会换回一个 ERR_CMD_UNKNOWN 并拖慢确认流程）。
+    calmcar::xcp::tools::CalibrationPageFacts calibration_page_facts;
+    if (const auto* xcp_info = bridge->XcpInfo(); xcp_info != nullptr) {
+        calibration_page_facts =
+            calmcar::xcp::tools::MakeCalibrationPageFacts(
+                xcp_info->protocol_layer.optional_commands);
     }
-
-    // ---- 传输层选择（B-T5 §8.1）------------------------------------------
-    // 把 A2L 事实按本次 `--transport` **过滤后**再交给纯函数解析：
-    // 规则 5 要求端点/对齐/Profile 同属一个 transport kind，因此这里绝不
-    // 把另一类传输的端点或对齐"借"给本次连接。
-    calmcar::xcp::A2lTransportFacts a2l_facts;
-    if (const auto* xcp_info = bridge->XcpInfo();
-        xcp_info != nullptr && !xcp_info->ambiguous) {
-        const auto wanted =
-            options->transport_request.transport ==
-                    calmcar::xcp::TransportKind::Tcp
-                ? calmcar::xcp::a2l::TransportEndpoint::Kind::TcpIp
-                : calmcar::xcp::a2l::TransportEndpoint::Kind::UdpIp;
-        const auto other =
-            wanted == calmcar::xcp::a2l::TransportEndpoint::Kind::TcpIp
-                ? calmcar::xcp::a2l::TransportEndpoint::Kind::UdpIp
-                : calmcar::xcp::a2l::TransportEndpoint::Kind::TcpIp;
-        // TCP 的 alignment 证据需要"受限原文扫描"与"SDK 事实"双源一致。
-        // 这里一次性算出结论：快照不可信、原文不在受限子集、端点不唯一、
-        // 或有 XCPplus 竞争块时，结论都不是 kTrusted。
-        calmcar::xcp::A2lAlignmentVerdict tcp_alignment_verdict;
-        if (wanted == calmcar::xcp::a2l::TransportEndpoint::Kind::TcpIp) {
-            tcp_alignment_verdict.reason = "A2L 快照不可信，未做原文核对";
-            if (a2l_snapshot.has_value() && a2l_snapshot->trusted) {
-                // 传入 include 解析回调：含 `/include` 的 A2L 才能证明
-                // "端点声明唯一"，否则一律按不受信处理（fail closed）。
-                const auto candidate = calmcar::xcp::ScanA2lTcpCandidate(
-                    a2l_snapshot->bytes,
-                    calmcar::xcp::tools::MakeIncludeResolver(
-                        {std::filesystem::path(options->a2l_path)
-                             .parent_path(),
-                         calmcar::xcp::tools::kIncludeMaxBytes}));
-                if (!candidate.has_value()) {
-                    tcp_alignment_verdict.reason =
-                        "A2L 原文不在受限子集内，无法证明 alignment 声明位置";
-                } else {
-                    std::vector<calmcar::xcp::SdkTcpEndpointFacts> facts;
-                    std::vector<bool> plus_flags;
-                    for (const auto& endpoint : xcp_info->transports) {
-                        if (endpoint.kind != wanted) continue;
-                        calmcar::xcp::SdkTcpEndpointFacts fact;
-                        fact.host = endpoint.remote_host;
-                        fact.port = endpoint.remote_port;
-                        fact.version = endpoint.version;
-                        fact.alignment_declared =
-                            endpoint.packet_alignment_declared;
-                        if (endpoint.packet_alignment_declared)
-                            fact.alignment = endpoint.packet_alignment;
-                        facts.push_back(std::move(fact));
-                        plus_flags.push_back(xcp_info->from_xcp_plus);
-                    }
-                    tcp_alignment_verdict =
-                        calmcar::xcp::CrossCheckA2lTcpAlignment(
-                            *candidate, facts, plus_flags);
-                }
-            }
-        }
-        for (const auto& endpoint : xcp_info->transports) {
-            if (endpoint.kind == other) {
-                a2l_facts.other_kind_declared = true;
-                continue;
-            }
-            if (endpoint.kind != wanted) continue;
-            ++a2l_facts.instance_count;
-            // 逐实例明细交给纯函数层判定多实例冲突（计划 §7.3）：未显式声明
-            // 对齐时按 0 记录，避免把桥接层默认值当成"已声明 8 bit"。
-            // TCP 只有在"受限原文扫描 + SDK 事实"双源核对一致时才采用该位宽；
-            // 否则一律按未核验处理，不得把第三方解析器的默认值当声明。
-            const bool alignment_usable =
-                wanted != calmcar::xcp::a2l::TransportEndpoint::Kind::TcpIp
-                    ? endpoint.packet_alignment_declared
-                    : (tcp_alignment_verdict.trust ==
-                           calmcar::xcp::A2lAlignmentTrust::kTrusted &&
-                       tcp_alignment_verdict.bits.has_value() &&
-                       endpoint.packet_alignment_declared &&
-                       endpoint.packet_alignment == *tcp_alignment_verdict.bits);
-            if (wanted == calmcar::xcp::a2l::TransportEndpoint::Kind::TcpIp &&
-                !alignment_usable) {
-                a2l_facts.instance_alignment_unverified = true;
-            }
-            a2l_facts.instances.push_back(
-                calmcar::xcp::A2lEndpointInstance{
-                    endpoint.remote_host, endpoint.remote_port,
-                    alignment_usable ? endpoint.packet_alignment
-                                     : static_cast<std::uint8_t>(0U),
-                    endpoint.version});
-            if (!alignment_usable && endpoint.packet_alignment_declared &&
-                wanted == calmcar::xcp::a2l::TransportEndpoint::Kind::TcpIp) {
-                std::cerr << "A2L TCP alignment 解析结果 "
-                          << static_cast<unsigned>(endpoint.packet_alignment)
-                          << " bit 未通过原文核对（"
-                          << tcp_alignment_verdict.reason
-                          << "），不作为连接依据；如需 V1.5 请显式指定 "
-                             "--packet-alignment。\n";
-            }
-            if (a2l_facts.declared) continue;  // 标量字段：先到先得
-            a2l_facts.declared = true;
-            a2l_facts.port = endpoint.remote_port;
-            a2l_facts.host = endpoint.remote_host;
-            // 位宽 0 与"未声明"都视为无证据：不得把默认值当成声明
-            if (alignment_usable && endpoint.packet_alignment != 0U) {
-                a2l_facts.packet_alignment_bits = endpoint.packet_alignment;
-                a2l_facts.alignment_declared = true;
-            }
-            if (endpoint.version != 0U) {
-                a2l_facts.transport_version = calmcar::xcp::XcpProtocolVersion{
-                    static_cast<std::uint8_t>(endpoint.version >> 8U),
-                    static_cast<std::uint8_t>(endpoint.version & 0xFFU)};
-            }
-            if (wanted == calmcar::xcp::a2l::TransportEndpoint::Kind::TcpIp) {
-                // 仅诊断用途：把 A2L 声明的 TL 版本渲染成可读提示。
-                // 它**不参与** Profile 选择（§1.2：A2L 不得推断 wire profile）。
-                a2l_facts.profile_hint = "XCP_ON_TCP_IP(TL ";
-                if (endpoint.version != 0U) {
-                    a2l_facts.profile_hint +=
-                        calmcar::xcp::XcpProtocolVersion{
-                            static_cast<std::uint8_t>(endpoint.version >> 8U),
-                            static_cast<std::uint8_t>(endpoint.version & 0xFFU)}
-                            .ToString();
-                } else {
-                    a2l_facts.profile_hint += "未声明";
-                }
-                a2l_facts.profile_hint += ")";
-            }
-        }
-        if (xcp_info->protocol_layer.version != 0U) {
-            a2l_facts.protocol_version = calmcar::xcp::XcpProtocolVersion{
-                static_cast<std::uint8_t>(xcp_info->protocol_layer.version >>
-                                          8U),
-                static_cast<std::uint8_t>(xcp_info->protocol_layer.version &
-                                          0xFFU)};
-        }
-    }
-
-    if (calmcar::xcp::DiscardUnmatchedTcpEndpointEvidence(
-            options->transport_request, a2l_facts)) {
-        std::cerr << "显式 TCP 端点无法与唯一 A2L 端点确认一致；"
-                     "不使用该 A2L 端点的传输层版本和对齐证据。\n";
-    }
-    std::string selection_error;
-    // 非 const：嗅探模式（--tcp-profile auto/auto-legacy）下要把胜出候选的
-    // Wire Profile 与对齐回填进来，save 才能写出"实际在用"的布局。
-    auto selection = calmcar::xcp::ResolveTransportSelection(
-        options->transport_request, a2l_facts, &selection_error);
-    if (!selection.has_value()) {
-        std::cerr << "传输层配置错误: " << selection_error << '\n';
-        return 1;
-    }
-    // 端点可能来自 A2L：把生效值回写到 Options，供 TUI 标题与日志展示，
-    // 避免界面显示一个"用户没给因此为空"的端点。
-    options->host = selection->host;
-    options->port = selection->port;
-    std::cout << calmcar::xcp::tools::FormatSelectionSummary(*selection) << '\n';
-    for (const auto& note : selection->notes) {
-        std::cout << "  · " << note << '\n';
-    }
-
     try {
-        // 按解析结果构造传输层；UDP/TCP 的差异只体现在这一处，
-        // 其后的命令流、DAQ、标定路径完全共用。
-        std::unique_ptr<calmcar::xcp::IXcpTransport> transport;
-        // 注意：外层已有名为 options 的 CLI 参数指针，此处变量名须避让
-        calmcar::xcp::XcpMasterOptions master_options;
-        master_options.event_listener = &measurement_session;
-        // 规则 6：PL/TL 作为独立先验下发，绝不因 Profile 自动声称版本。
-        // P2 起这两个参数是**可选 override**：未给出时完全依赖运行时证据。
-        master_options.version_policy.protocol_version =
-            selection->protocol_version;
-        master_options.version_policy.transport_version =
-            selection->transport_version;
-        // A2L 的静态声明作为次一档证据（优先于 CONNECT 主版本、低于调用方
-        // 配置）。它只在对端不实现 GET_VERSION 时才真正改变裁决结果，作用是
-        // 避免退化成 `1.x-conservative` 而低估对端能力。
-        master_options.version_policy.a2l_protocol_version =
-            a2l_facts.protocol_version;
-        master_options.version_policy.a2l_transport_version =
-            a2l_facts.transport_version;
-
-        // `--tcp-profile auto|auto-legacy`：按候选逐个新建连接取证。
-        //  - auto（严格）：候选按 A2L 证据排序，每个候选做协议层三态验证；
-        //    胜出后**另建一条**正式连接，绝不复用试连（设计文档 C1）。
-        //  - auto-legacy：保留旧的首成功试连并直接留用该连接（存在线路歧义）。
-        std::unique_ptr<calmcar::xcp::XcpMaster> master;
-        // 连上之后才有的"实际生效连接"，save 用它而不是用户输入。
-        std::optional<calmcar::xcp::tools::EffectiveConnection>
-            effective_connection;
-        if (selection->transport == calmcar::xcp::TransportKind::Tcp &&
-            selection->wire_profile_auto) {
-            const bool strict_auto =
-                selection->wire_profile_source ==
-                calmcar::xcp::WireProfileSource::Auto;
-            if (!strict_auto) {
-                std::cerr << "警告: auto-legacy 采用首个相容候选，并非唯一识别；"
-                             "多次试连可能影响 ECU 会话。\n";
-            }
-
-            // 候选序列：严格模式用证据排序（证据只是"优先"，其余候选仍保留），
-            // 旧模式保持固定默认顺序。
-            std::vector<calmcar::xcp::TcpFramingCandidate> candidates;
-            if (strict_auto) {
-                calmcar::xcp::TcpFramingCandidateRequest evidence;
-                if (a2l_facts.transport_version.has_value()) {
-                    evidence.transport_layer_version =
-                        static_cast<std::uint16_t>(
-                            (static_cast<std::uint16_t>(
-                                 a2l_facts.transport_version->major)
-                             << 8U) |
-                            a2l_facts.transport_version->minor);
-                }
-                if (a2l_facts.alignment_declared) {
-                    // 仅用于排序：该声明是否可信由随后的真实验证决定，
-                    // 因此这里不做"未核验"拦截。
-                    switch (a2l_facts.packet_alignment_bits) {
-                        case 8U:
-                            evidence.alignment =
-                                calmcar::xcp::PacketAlignment::Bit8;
-                            break;
-                        case 16U:
-                            evidence.alignment =
-                                calmcar::xcp::PacketAlignment::Bit16;
-                            break;
-                        case 32U:
-                            evidence.alignment =
-                                calmcar::xcp::PacketAlignment::Bit32;
-                            break;
-                        default:
-                            evidence.alignment =
-                                calmcar::xcp::PacketAlignment::Unknown;
-                            break;
-                    }
-                }
-                candidates =
-                    calmcar::xcp::BuildTcpFramingCandidates(evidence);
-            } else {
-                candidates = calmcar::xcp::DefaultFramingCandidates();
-            }
-
-            // 判定谓词：严格模式走库内验证组件；旧模式沿用内联的首成功试连。
-            calmcar::xcp::FramingAttemptFn attempt;
-            if (strict_auto) {
-                calmcar::xcp::TcpFramingProbeConfig probe;
-                probe.host = selection->host;
-                probe.port = selection->port;
-                probe.connect_timeout_ms = 3000U;
-                probe.command_timeout_ms = 1000U;
-                attempt = [probe](const calmcar::xcp::TcpFramingCandidate&
-                                      candidate)
-                    -> calmcar::xcp::FramingVerificationResult {
-                    return calmcar::xcp::VerifyTcpFramingCandidate(probe,
-                                                                  candidate);
-                };
-            } else {
-                attempt = [&](const calmcar::xcp::TcpFramingCandidate& candidate)
-                    -> calmcar::xcp::FramingVerificationResult {
-                    calmcar::xcp::FramingVerificationResult verdict;
-                    calmcar::xcp::TcpTransportConfig tcp_config;
-                    tcp_config.role = calmcar::xcp::TcpRole::Master;
-                    tcp_config.remote_host = selection->host;
-                    tcp_config.remote_port = selection->port;
-                    tcp_config.packet_alignment = candidate.alignment;
-                    tcp_config.wire_profile = candidate.profile;
-                    auto candidate_master =
-                        std::make_unique<calmcar::xcp::XcpMaster>(
-                            std::make_unique<calmcar::xcp::TcpTransport>(
-                                tcp_config),
-                            master_options);
-                    try {
-                        candidate_master->Connect();
-                        // 域内校验（计划 §6.3）：帧能解析只说明长度自洽，还要
-                        // 证明对端确实按 XCP 语义回答了 CONNECT——否则"能收包"
-                        // 会把完全无关的服务端也判成成功。
-                        const auto session =
-                            candidate_master->GetSessionParameters().connect;
-                        if (session.max_cto < 8U) {
-                            verdict.reason = "CONNECT 后的 MAX_CTO 小于 8";
-                            return verdict;
-                        }
-                        if (session.max_dto < 8U) {
-                            verdict.reason = "CONNECT 后的 MAX_DTO 小于 8";
-                            return verdict;
-                        }
-                        if (session.protocol_layer_version != 1U) {
-                            verdict.reason = "CONNECT 的 PL 主版本不是 1";
-                            return verdict;
-                        }
-                        if (session.transport_layer_version != 1U) {
-                            verdict.reason = "CONNECT 的 TL 主版本不是 1";
-                            return verdict;
-                        }
-                    } catch (const std::exception& error) {
-                        // 旧模式不做三态区分：它只承诺"首个能连上的候选"
-                        verdict.reason = error.what();
-                        return verdict;
-                    }
-                    verdict.verdict = calmcar::xcp::FramingVerdict::Accepted;
-                    master = std::move(candidate_master);
-                    return verdict;
-                };
-            }
-
-            const auto outcome =
-                calmcar::xcp::NegotiateTcpFraming(candidates, attempt);
-            for (const auto& item : outcome.attempts) {
-                std::cout << "  试连 "
-                          << calmcar::xcp::FramingCandidateName(item.candidate)
-                          << "："
-                          << calmcar::xcp::FramingVerdictName(item.verdict)
-                          << "，耗时 " << item.elapsed_ms << " ms";
-                if (!item.failure_reason.empty()) {
-                    std::cout << "，原因：" << item.failure_reason;
-                }
-                std::cout << '\n';
-            }
-            if (!outcome.selected.has_value()) {
-                // 退出码区分两种失败：3 = 对端明确拒绝全部布局（该改配置），
-                // 4 = 没有任何协议层回应（该查网络/端口/从站是否在运行）。
-                // 映射本身在 `cli_selection.hpp` 中实现并单测，避免这段语义
-                // 只存在于 main 里无法被自动化验收。
-                std::cerr << outcome.Summary() << '\n';
-                const int exit_code =
-                    calmcar::xcp::tools::TcpNegotiationExitCode(outcome);
-                if (exit_code ==
-                    calmcar::xcp::tools::kAutoNegotiationInconclusive) {
-                    std::cerr
-                        << "存在未决候选：对端没有给出可判读的协议层回应，无法"
-                           "据此排除布局。请依次核查：地址与端口是否正确、对端"
-                           "是否在运行、对端是否已启用 XCP；若 TCP 能建立连接"
-                           "但仍无应答，通常是帧布局（wire profile 或 "
-                           "PACKET_ALIGNMENT）不匹配。\n";
-                    return exit_code;
-                }
-                std::cerr << "全部候选都被对端拒绝：请核对对端实际使用的帧布局与 "
-                             "PACKET_ALIGNMENT。\n";
-                return exit_code;
-            }
-            std::cout << (strict_auto ? "验证通过的布局：" : "首个相容配置：")
-                      << calmcar::xcp::FramingCandidateName(*outcome.selected)
-                      << "；";
-            if (strict_auto) {
-                std::cout << "已用全新连接确认，正式会话将另建连接。\n";
-            } else {
-                std::cout << "其他候选未被排除。\n";
-            }
-            // 胜出布局只用于日志与本地记录：selection 是 Result 视图，
-            // 不就地改写它（改写会让"解析结果"与"实际使用"两处不一致）。
-            options->transport_request.packet_alignment_bits =
-                static_cast<std::uint8_t>(outcome.selected->alignment);
-            // 回填胜出候选：`selection` 原本在嗅探模式下保持 Unknown，
-            // 若不回填，save 会写出"TCP 但无 Profile"或与对齐自相矛盾的组合。
-            // 这里回填的是**验证通过的那个候选**，不是猜测值。
-            selection->wire_profile = outcome.selected->profile;
-            selection->alignment = outcome.selected->alignment;
-            selection->alignment_source =
-                calmcar::xcp::AlignmentSource::ProfileDefault;
-
-            if (strict_auto) {
-                // 正式会话另建连接：试连连接已由验证组件关闭，绝不复用。
-                calmcar::xcp::TcpTransportConfig tcp_config;
-                tcp_config.role = calmcar::xcp::TcpRole::Master;
-                tcp_config.remote_host = selection->host;
-                tcp_config.remote_port = selection->port;
-                tcp_config.packet_alignment = outcome.selected->alignment;
-                tcp_config.wire_profile = outcome.selected->profile;
-                master = std::make_unique<calmcar::xcp::XcpMaster>(
-                    std::make_unique<calmcar::xcp::TcpTransport>(tcp_config),
-                    master_options);
-                master->Connect();
-            }
-        } else if (selection->transport ==
-                   calmcar::xcp::TransportKind::Tcp) {
-            calmcar::xcp::TcpTransportConfig tcp_config;
-            tcp_config.role = calmcar::xcp::TcpRole::Master;
-            tcp_config.remote_host = selection->host;
-            tcp_config.remote_port = selection->port;
-            tcp_config.packet_alignment = selection->alignment;
-            tcp_config.wire_profile = selection->wire_profile;
-            transport =
-                std::make_unique<calmcar::xcp::TcpTransport>(tcp_config);
-        } else {
-            calmcar::xcp::UdpTransportConfig udp_config;
-            udp_config.remote_host = selection->host;
-            udp_config.remote_port = selection->port;
-            udp_config.packet_alignment = selection->alignment;
-            transport =
-                std::make_unique<calmcar::xcp::UdpTransport>(udp_config);
-        }
-        if (!master) {
-            // 非 auto 路径：用解析出的显式 Profile/对齐建一条连接
-            master = std::make_unique<calmcar::xcp::XcpMaster>(
-                std::move(transport), master_options);
-            master->Connect();
-        }
-        measurement_session.Bind(*master);
-        {
-            // 运行期版本证据：reported 与 effective 必须并排展示（§8.1）
-            const auto pl = master->GetProtocolVersionSnapshot();
-            const auto tl = master->GetTransportVersionSnapshot();
-            // save 只认"有权威证据"的生效版本：证据来源仍是 Unknown 时
-            // effective 只是占位值，写进配置文件会让下次加载基于错误前提做
-            // 版本裁决。宁可写 null，让加载端回到 CONNECT 协商路径重新取证。
-            const auto authoritative = [](const auto& evidence) {
-                return evidence.source != calmcar::xcp::VersionSource::Unknown &&
-                       evidence.confidence !=
-                           calmcar::xcp::VersionConfidence::Unknown;
-            };
-            const std::optional<calmcar::xcp::XcpProtocolVersion> pl_effective =
-                authoritative(pl.evidence)
-                    ? std::optional<calmcar::xcp::XcpProtocolVersion>(
-                          pl.effective)
-                    : std::nullopt;
-            const std::optional<calmcar::xcp::XcpProtocolVersion> tl_effective =
-                authoritative(tl.evidence)
-                    ? std::optional<calmcar::xcp::XcpProtocolVersion>(
-                          tl.effective)
-                    : std::nullopt;
-            effective_connection = calmcar::xcp::tools::MakeEffectiveConnection(
-                *selection, pl_effective, tl_effective);
-            if (!options->a2l_snapshot_root.empty()) {
-                effective_connection->a2l_snapshot_root =
-                    options->a2l_snapshot_root;
-            }
-            if (options->transport_request.preset_xcplite) {
-                effective_connection->preset_xcplite = true;
-            }
-            calmcar::xcp::tools::RuntimeVersionStatus version_status;
-            version_status.pl_reported = pl.evidence.reported;
-            version_status.pl_effective = pl.effective;
-            version_status.tl_reported = tl.evidence.reported;
-            version_status.tl_effective = tl.effective;
-            version_status.pl_conservative = pl.conservative;
-            version_status.tl_conservative = tl.conservative;
-            version_status.get_version_outcome =
-                pl.evidence.source == calmcar::xcp::VersionSource::GetVersion
-                    ? "可用"
-                    : "不可用（按显式/A2L 证据解析）";
-            std::cout << calmcar::xcp::tools::FormatRuntimeVersionSummary(
-                             version_status)
-                      << '\n';
-            // 版本证据冲突不阻断，但必须可见；降级能力同理。
-            for (const auto& conflict : master->VersionConflicts()) {
-                std::cout << "  · 版本证据冲突: " << conflict << '\n';
-            }
-        }
-        std::cout << "XCP on "
-                  << (selection->transport ==
-                              calmcar::xcp::TransportKind::Tcp
-                          ? "TCP"
-                          : "UDP")
-                  << " 已连接: " << options->host << ':' << options->port
-                  << '\n';
-        // ---- 标定页能力（P2）-------------------------------------------------
-        // 页命令是否可用由 A2L 的 OPTIONAL_CMD 决定：Slave 明确声明不支持的命令
-        // 不该在每次写入时再去试探（那会换回一个 ERR_CMD_UNKNOWN 并拖慢确认流程）。
-        calmcar::xcp::tools::CalibrationPageFacts calibration_page_facts;
-        if (const auto* xcp_info = bridge->XcpInfo(); xcp_info != nullptr) {
-            calibration_page_facts =
-                calmcar::xcp::tools::MakeCalibrationPageFacts(
-                    xcp_info->protocol_layer.optional_commands);
-        }
+        // 启动离线进入界面：不在启动阶段嗅探/连接（方案 §11）；连接由 F9 或
+        // connect 命令发起，由 ConnectionController 统一管理。
         CliApp app(*options, *database, event_bound_database,
-                   measurement_session, *master, std::move(event_metadata),
-                   calibration_page_facts, effective_connection);
+                   std::move(event_metadata), calibration_page_facts,
+                   bridge.get(), a2l_snapshot ? &*a2l_snapshot : nullptr);
         // 工程配置文件里带来的观测/标定清单：启动时预置（不读写 ECU）。
         if (options->config_explicit) {
-            const auto preload_notes =
-                app.PreloadFromProjectFile(project_file.observe,
-                                           project_file.calibrate);
+            const auto preload_notes = app.PreloadFromProjectFile(
+                project_file.observe, project_file.calibrate);
             for (const auto& note : preload_notes) {
                 std::cerr << "工程配置: " << note << '\n';
             }
         }
         app.Run();
-        if (measurement_session.Running()) measurement_session.Stop();
-        master->Disconnect();
     } catch (const std::exception& e) {
         LIBXCP_LOG_ERROR("XCP master connection or run failed");
         std::cerr << "XCP 连接/运行失败: " << e.what() << '\n';

@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "libxcp/a2l/a2l_types.hpp"
@@ -419,6 +421,45 @@ struct CalibrationPageFacts {
     if (runtime_write_access != PageAccessType::DontCare)
         return "Slave 当前 PAGE_PROPERTIES 不允许无条件 XCP 写访问";
     return {};
+}
+
+/**
+ * @brief 顶层目录的显示归类：观测变量或可标定变量。
+ * @details 两集合互斥，且并集覆盖全部 MEASUREMENT / CHARACTERISTIC 候选。
+ */
+enum class SymbolDisplayCategory : std::uint8_t {
+    Observation = 0,    ///< 观测视图：MEASUREMENT 与只读 CHARACTERISTIC。
+    Calibratable = 1,   ///< 可标定目录：静态写入资格成立的 CHARACTERISTIC。
+};
+
+/**
+ * @brief 把单个 A2L 符号归入观测视图或可标定目录。
+ * @param symbol 已解析的 A2L 符号事实。
+ * @return 可标定目录（静态写入资格成立）或观测视图（其余全部）。
+ * @details 采用静态写入判据；运行时拦截（DAQ/页）由标定表单说明，不在此放宽。
+ */
+[[nodiscard]] inline SymbolDisplayCategory ClassifySymbolForDisplay(
+    const a2l::SymbolInfo& symbol) {
+    if (symbol.kind != a2l::SymbolKind::Characteristic)
+        return SymbolDisplayCategory::Observation;
+    if (!SymbolStaticWriteUnsupportedReason(symbol).empty())
+        return SymbolDisplayCategory::Observation;
+    return SymbolDisplayCategory::Calibratable;
+}
+
+/**
+ * @brief 从可标定目录行标签反查符号名（纯函数，供 UI 锁外解析）。
+ * @param label 目录行标签，格式为 "名称 | 值 | ... "。
+ * @return 首个 " | " 之前的符号名；占位行或空标签返回 std::nullopt。
+ * @details 目录行由 FormatCatalogLabel 生成，名称与后续列以 " | " 分隔；
+ *          占位行不含分隔符。UI 动作函数在锁内复制标签后调用本函数，
+ *          避免持 output_mutex_ 跨越打开表单/详情的流程（防自死锁）。
+ */
+[[nodiscard]] inline std::optional<std::string> CatalogRowSymbolName(
+    std::string_view label) {
+    const auto sep = label.find(" | ");
+    if (sep == std::string_view::npos || sep == 0) return std::nullopt;
+    return std::string(label.substr(0, sep));
 }
 
 }  // namespace calmcar::xcp::tools

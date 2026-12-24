@@ -299,6 +299,22 @@ public:
     [[nodiscard]] bool IsConnected() const;
 
     /**
+     * @brief 查询底层 Transport 是否已被观察到关闭
+     * @return true 表示自上次成功打开以来 Transport 已关闭（断链）
+     * @details 只读透传 CommandExecutor 的通道级关闭标志，**不改变** Session
+     *          的逻辑状态（IsConnected() 仍反映会话状态）。上层可据此把传输层
+     *          断链事件转为界面告警/清理；executor 不存在（未连接）时返回 false。
+     */
+    [[nodiscard]] bool IsTransportClosed() const;
+
+    /**
+     * @brief 查询底层 Transport 被观察到关闭时记录的原因文本
+     * @return 关闭原因；未观察到关闭或 executor 不存在时返回空串
+     * @details 与 IsTransportClosed() 配对，供界面显示断链原因。线程安全。
+     */
+    [[nodiscard]] std::string TransportCloseReason() const;
+
+    /**
      * @brief 取消当前挂起的操作（F-11）
      * @details 线程安全，可从其他线程调用。唤醒正在等待响应的调用，使其以
      *          `ErrorCategory::Cancelled` 返回，而**不是** `Timeout` 或

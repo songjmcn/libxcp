@@ -411,8 +411,8 @@ inline int NextViewIndex(int selected, std::size_t view_count) noexcept {
     return static_cast<int>((current + 1U) % view_count);
 }
 
-/** @brief 预览模式下可通过 Tab 到达的三处焦点。 */
-enum class PreviewFocusTarget { Search, Scope, List };
+/** @brief 预览模式下可通过 Tab 到达的两处焦点（范围页签已由观测名单视图承接）。 */
+enum class PreviewFocusTarget { Search, List };
 
 /**
  * @brief 计算预览区 Tab/Shift+Tab 的循环目标，不跨入命令框。
@@ -423,8 +423,24 @@ enum class PreviewFocusTarget { Search, Scope, List };
 inline PreviewFocusTarget NextPreviewFocusTarget(PreviewFocusTarget current,
                                                  bool reverse) noexcept {
     const int index = static_cast<int>(current);
-    const int offset = reverse ? 2 : 1;
-    return static_cast<PreviewFocusTarget>((index + offset) % 3);
+    const int offset = reverse ? -1 : 1;
+    return static_cast<PreviewFocusTarget>((index + offset + 2) % 2);
+}
+
+/** @brief 可标定目录可通过 Tab 到达的两处焦点（无范围页签）。 */
+enum class CatalogFocusTarget { Search, List };
+
+/**
+ * @brief 计算可标定目录 Tab/Shift+Tab 的循环目标，不跨入命令框。
+ * @param current 当前目录焦点。
+ * @param reverse 是否为 Shift+Tab。
+ * @return 下一个目录焦点。
+ */
+inline CatalogFocusTarget NextCatalogFocusTarget(CatalogFocusTarget current,
+                                                 bool reverse) noexcept {
+    const int index = static_cast<int>(current);
+    const int offset = reverse ? -1 : 1;
+    return static_cast<CatalogFocusTarget>((index + offset + 2) % 2);
 }
 
 /**
@@ -460,6 +476,18 @@ public:
     [[nodiscard]] bool AllowsPreviewListAction(
         int selected_view, bool list_focused) const noexcept {
         return !InCommandMode() && selected_view == 0 && list_focused;
+    }
+
+    /**
+     * @brief 变量列表快捷键是否有资格分派（观测目录/观测名单/可标定目录/标定名单）。
+     * @param selected_view 当前顶部视图索引（0 观测目录、1 观测名单、2 可标定目录、3 标定名单）。
+     * @param list_focused 列表是否为实际焦点。
+     * @return 只在非命令模式、四个变量视图之一、列表聚焦时为 true。
+     */
+    [[nodiscard]] bool AllowsVariableListAction(
+        int selected_view, bool list_focused) const noexcept {
+        return !InCommandMode() && selected_view >= 0 && selected_view <= 3 &&
+               list_focused;
     }
 
 private:
