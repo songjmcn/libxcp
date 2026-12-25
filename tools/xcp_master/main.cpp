@@ -1860,16 +1860,27 @@ private:
     }
 
     /**
-     * @brief 请求刷新「标定」视图的行数据（登记/取消登记成功后调用）。
-     * @details `calmark`/`calunmark` 命令在命令 worker 线程执行，而标定视图的
-     *          行数据只由 UI 线程读写（如不持锁的 SelectedCalibrationViewName）；
-     *          因此经 screen_->Post 把重建排进 UI 线程的下一轮事件，与 F6 的
-     *          UI 线程路径共用同一段重建代码。screen_ 为空（尚未进入 Run，
-     *          如工程配置预置阶段）时不排任务，由调用方自行同步重建。
+     * @brief 请求在 UI 线程重建标定相关的两个视图：可标定目录（视图 2）与标定列表（视图 3）。
+     * @details `calmark`/`calunmark` 命令在命令 worker 线程执行，而目录行容器
+     *          catalog_labels_、标定视图行数据与名单都只由 UI 线程读写；因此经
+     *          screen_->Post 把两个重建排进 UI 线程的同一轮事件顺序执行，与 F6/F7
+     *          的 UI 线程路径共用同一段重建代码，也避免两视图出现中间不一致帧。
+     *          screen_ 为空（尚未进入 Run，如工程配置预置阶段）时同步重建。
+     * @note 修复 B1（蓝军评审）：此前 calmark/calunmark 在 worker 线程直接调用
+     *       RebuildCatalogLabels()，与 UI 线程对 catalog_labels_ 的渲染读、
+     *       current_layout_ 的写构成数据竞争（TSan 实证）。收敛到 UI 线程后，
+     *       目录重建的全部调用点均在 UI 线程，竞争消除。
      */
     void RequestCalibrationViewRefresh() {
-        if (screen_ == nullptr) return;
-        screen_->Post(ftxui::Closure([this] { RebuildCalibrationView(); }));
+        if (screen_ == nullptr) {
+            RebuildCatalogLabels();
+            RebuildCalibrationView();
+            return;
+        }
+        screen_->Post(ftxui::Closure([this] {
+            RebuildCatalogLabels();
+            RebuildCalibrationView();
+        }));
     }
 
     /** @brief 标定视图里对选中行按 Enter/F4：打开标定表单。 */
@@ -2063,14 +2074,20 @@ private:
      * @details 只列静态写入资格成立的 CHARACTERISTIC；行格式：
      *          `name | 已登记(若已登记) | 类型短标签`，不含实时值与单位。
      *          登记状态在 calibrate_mutex_ 下读取（锁序 output → watched →
-     *          calibrate；calmark/calunmark 均在放锁后调用本函数）。
+     *          calibrate）。
+     * @note B1 修复后本函数只在 UI 线程被调用（初始化/视图切换/F6/F7/搜索/
+     *       calmark/calunmark 均经 UI 线程或 Post 投递），catalog_labels_ 读写
+     *       不再跨线程。calibrate_mutex_ 仍保留：calibrate_names_ 由 worker
+     *       线程写入，UI 读它需互斥。output_mutex_/watched_mutex_ 为历史遗留锁，
+     *       其保护对象已收敛为 UI 线程独占，对本函数已无实际同步作用，按裁决
+     *       暂保留、不赋予新职能，待测试稳定后择期删除。
      */
     void RebuildCatalogLabels() {
         std::lock_guard lock(output_mutex_);
         std::lock_guard watched_lock(watched_mutex_);
         std::lock_guard calibrate_lock(calibrate_mutex_);
-        // clear 必须在锁内：worker 线程 calmark 路径会调用本函数，
-        // 与 UI 线程读 catalog_labels_ 存在竞态窗口。
+        // catalog_labels_ 现仅由 UI 线程读写，clear 不再需要跨线程互斥；
+        // 锁获取顺序仍与 RenderOutputLines 一致（output → watched → calibrate）。
         catalog_labels_.clear();
         catalog_symbols_index_.clear();
         catalog_row_by_name_.clear();
@@ -3107,16 +3124,63 @@ private:
     }
 
     /**
+     * @brief 从当前生效连接构造端点指纹（B2）。
+     * @return 有生效连接时返回其 host/port/transport 指纹；否则 std::nullopt。
+     * @details 仅 worker 线程调用（连接/断开流水线内）。纯值拷贝，不持引用。
+     */
+    [[nodiscard]] std::optional<calmcar::xcp::tools::EndpointFingerprint>
+    CurrentEndpointFingerprint() const {
+        const auto& effective = controller_->Effective();
+        if (!effective.has_value()) return std::nullopt;
+        calmcar::xcp::tools::EndpointFingerprint fingerprint;
+        fingerprint.host = effective->host;
+        fingerprint.port = effective->port;
+        fingerprint.transport = effective->transport;
+        return fingerprint;
+    }
+
+    /**
+     * @brief 当前生效端点的可读描述（host:port (transport)），供提示文案使用。
+     * @return 有生效连接时返回描述串；否则「未知」。
+     * @details 仅 worker 线程调用；host/port 由 A2L 提供时可能为空/0，照实显示。
+     */
+    [[nodiscard]] std::string CurrentEndpointDescription() const {
+        const auto& effective = controller_->Effective();
+        if (!effective.has_value()) return "未知";
+        return effective->host + ":" + std::to_string(effective->port) +
+               " (" + effective->transport + ")";
+    }
+
+    /**
+     * @brief 连接成功后消费「自动恢复采样」意图（B2 修复）。
+     * @details 仅 worker 线程调用。清除 resume_pending_ 后，用断开时记录的端点
+     *          指纹与当前生效端点比对：一致才自动恢复采样（重发 FREE_DAQ）；
+     *          端点已变化或指纹缺失则取消自动恢复并提示用户手动 watch 重新确认，
+     *          避免把上一个 ECU 的 FREE_DAQ 授权误用到新 ECU。无论是否恢复都
+     *          清空记录的指纹。
+     */
+    void ConsumeAutoResume() {
+        if (!resume_pending_) return;
+        resume_pending_ = false;
+        const auto recorded = resume_endpoint_;
+        resume_endpoint_.reset();
+        if (calmcar::xcp::tools::ShouldAutoResumeOnEndpoint(
+                recorded, CurrentEndpointFingerprint())) {
+            StartWatch(true);
+            return;
+        }
+        Say("自动恢复已取消：当前端点（" + CurrentEndpointDescription() +
+            "）与断开前的采样端点不一致或无法确认。如需继续采样请输入 watch 重新确认。");
+    }
+
+    /**
      * @brief `connect` 命令：建立连接并在需要时自动恢复采样（§6.2）。
      * @details 只在 worker 线程调用；连接失败不退出界面。
      */
     void ConnectCommand() {
         if (!controller_->Connect()) return;
         profile_configured_ = false;
-        if (resume_pending_) {
-            resume_pending_ = false;
-            StartWatch(true);
-        }
+        ConsumeAutoResume();
     }
 
     /**
@@ -3125,9 +3189,14 @@ private:
      */
     void DisconnectCommand() {
         const bool was_sampling = DaqRunning() || watching_.load();
+        // B2：在 Disconnect 清空 effective_ 之前记录采样会话端点指纹。
+        const auto endpoint = CurrentEndpointFingerprint();
         StopWatch();
         controller_->Disconnect();
-        if (was_sampling) resume_pending_ = true;
+        if (was_sampling) {
+            resume_pending_ = true;
+            resume_endpoint_ = endpoint;
+        }
     }
 
     /**
@@ -3136,15 +3205,17 @@ private:
      */
     void ReconnectCommand() {
         const bool was_sampling = DaqRunning() || watching_.load();
+        // B2：在 Disconnect 清空 effective_ 之前记录采样会话端点指纹。
+        const auto endpoint = CurrentEndpointFingerprint();
         StopWatch();
         controller_->Disconnect();
-        if (was_sampling) resume_pending_ = true;
+        if (was_sampling) {
+            resume_pending_ = true;
+            resume_endpoint_ = endpoint;
+        }
         if (!controller_->Connect()) return;
         profile_configured_ = false;
-        if (resume_pending_) {
-            resume_pending_ = false;
-            StartWatch(true);
-        }
+        ConsumeAutoResume();
     }
 
     /**
@@ -3212,9 +3283,14 @@ private:
         if (command == "__link_lost__") {
             // 异常断开清理（§6.4）：先停采样，再释放连接对象并记自动恢复意图。
             const bool was_sampling = DaqRunning() || watching_.load();
+            // B2：在 ReleaseAfterLoss 清空 effective_ 之前记录采样会话端点指纹。
+            const auto endpoint = CurrentEndpointFingerprint();
             StopWatch();
             controller_->ReleaseAfterLoss();
-            if (was_sampling) resume_pending_ = true;
+            if (was_sampling) {
+                resume_pending_ = true;
+                resume_endpoint_ = endpoint;
+            }
             return true;
         }
         if (command == "connect") {
@@ -3592,8 +3668,8 @@ private:
         Say(added ? "已登记标定对象: " + canonical
                   : "该变量已在标定名单: " + canonical);
         if (added) {
-            RebuildCatalogLabels();
-            // 登记后标定名单也变了：经 UI 线程刷新视图行，避免切过去仍是旧快照。
+            // B1 修复：目录（视图 2）与标定名单（视图 3）的重建都经 Post 投递到
+            // UI 线程，worker 线程不再直接触碰 catalog_labels_/current_layout_。
             RequestCalibrationViewRefresh();
         }
     }
@@ -3623,8 +3699,7 @@ private:
         Say(removed ? "已取消标定对象: " + canonical
                     : "该变量不在标定名单: " + canonical);
         if (removed) {
-            RebuildCatalogLabels();
-            // 取消登记后同步刷新标定名单视图（与登记路径一致）。
+            // B1 修复：与登记路径一致，目录与标定名单重建都经 Post 投递到 UI 线程。
             RequestCalibrationViewRefresh();
         }
     }
@@ -4607,8 +4682,9 @@ private:
 
         std::optional<calmcar::xcp::tools::ConfirmationGate::Ticket> ticket;
         if (auto_resume) {
-            // 自动恢复：断开前已授权 FREE_DAQ，不创建确认票据（§6.3）。
-            Say("自动恢复采样：重发 FREE_DAQ（断开前已授权）。");
+            // 自动恢复：断开前已授权 FREE_DAQ 且端点指纹一致（B2），不创建确认票据（§6.3）。
+            Say("自动恢复采样：重发 FREE_DAQ（断开前已授权，端点 " +
+                CurrentEndpointDescription() + "）。");
         } else {
             Say("警告：开始 DAQ 将发送 FREE_DAQ，清除 Slave 当前全部动态 DAQ "
                 "配置（不可恢复）。");
@@ -5047,6 +5123,13 @@ private:
      * @details 主动断开与异常断开都置位；连接成功并消费后清零，失败不丢。
      */
     bool resume_pending_{false};
+    /**
+     * @brief 采样会话所属端点的指纹（B2 修复；仅 worker 线程访问）。
+     * @details 与 resume_pending_ 同时置位/清零：断开时记录采样端点，重连成功后
+     *          由 ConsumeAutoResume 与当前生效端点比对，一致才自动恢复采样。
+     *          无记录（std::nullopt）时保守不自动恢复。
+     */
+    std::optional<calmcar::xcp::tools::EndpointFingerprint> resume_endpoint_;
 };
 
 

@@ -139,8 +139,11 @@ jobs:
           -DCMAKE_POSITION_INDEPENDENT_CODE=ON
           -DLIBXCP_SANITIZER=thread
           -DLIBXCP_BUILD_TESTS=ON
-          -DLIBXCP_BUILD_TOOLS=OFF
-          -DLIBXCP_BUILD_EXAMPLES=OFF
+          # 方案 A（B3）：把工具与示例也纳入 TSan 构建，使 XcpMasterWiring
+          # 接线测试能在 ThreadSanitizer 下驱动 xcp_master，覆盖 B1 标定视图
+          # 跨线程刷新路径。仅扩大 sanitizer 专项，不影响 build-linux 硬门。
+          -DLIBXCP_BUILD_TOOLS=ON
+          -DLIBXCP_BUILD_EXAMPLES=ON
           -DLIBXCP_ENABLE_LOG=OFF
           "-DBoost_DIR=${{ steps.install-boost.outputs.BOOST_ROOT }}/lib/cmake/Boost-${{ env.BOOST_VERSION }}"
 
@@ -156,6 +159,16 @@ jobs:
         run: >
           ./tests/libxcp_tests
           "--gtest_filter=UdpTransportLifecycle.*:TcpEndToEndTest.*:TcpLoopbackTest.*:*Transport*:*EventPoller*:*Socket*"
+
+      # 方案 A（B3）：在 TSan 构建下运行双 slave 接线测试。脚本以 pty 驱动
+      # TSan 版 xcp_master，B1 竞争若复现会在工具输出中出现 ThreadSanitizer
+      # 告警并被脚本判失败；pty 不可用时脚本以 77 跳过（SKIP_RETURN_CODE）。
+      # TSAN_OPTIONS 经环境继承给被测工具子进程。
+      - name: Test（B1/B2 接线回归，ThreadSanitizer）
+        working-directory: build-tsan
+        env:
+          TSAN_OPTIONS: "halt_on_error=0 second_deadlock_stack=1 history_size=7"
+        run: ctest -R XcpMasterWiring --output-on-failure --timeout 240
 
       - name: Annotate failures
         if: failure()

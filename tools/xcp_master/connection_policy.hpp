@@ -13,6 +13,7 @@
 
 #include <charconv>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -99,6 +100,40 @@ struct EndpointArguments {
     result.host = args[0];
     result.port = static_cast<std::uint16_t>(parsed);
     return result;
+}
+
+// ---------------------------------------------------------------------------
+// 自动恢复采样的端点一致性判定（B2 修复）
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief 采样会话所属端点的指纹（host/port/transport 三元组）。
+ * @details 断开时记录「采样会话是在哪个端点上建立的」，重连成功后用它与当前
+ *          生效端点比对，决定是否允许自动恢复采样。纯值语义拷贝，不持有任何
+ *          指针/引用，避免悬空。host/port 由 A2L 提供时可为空/0，照实记录。
+ */
+struct EndpointFingerprint {
+    std::string host;        ///< 目标主机（TCP 端点来自 A2L 时可为空）
+    std::uint16_t port{0};   ///< 目标端口（由 A2L 提供时可为 0）
+    std::string transport;   ///< 传输类别：`"udp"` 或 `"tcp"`
+};
+
+/**
+ * @brief 判定重连成功后是否允许自动恢复采样（B2 修复的核心纯函数）。
+ * @param recorded 断开时记录的采样会话端点指纹；无记录为 std::nullopt。
+ * @param current  重连成功后当前生效端点的指纹；无生效端点为 std::nullopt。
+ * @return 仅当两者都有值且 host/port/transport 三元组完全一致时返回 true。
+ * @details 任一侧缺失（无记录 / 无生效端点）一律返回 false（保守不自动恢复）；
+ *          端点变化（host/port/transport 任一不同）返回 false，避免把上一个
+ *          ECU 的 FREE_DAQ 授权误用到新 ECU。本函数不触碰网络与线程，可单测。
+ */
+[[nodiscard]] inline bool ShouldAutoResumeOnEndpoint(
+    const std::optional<EndpointFingerprint>& recorded,
+    const std::optional<EndpointFingerprint>& current) {
+    if (!recorded.has_value() || !current.has_value()) return false;
+    return recorded->host == current->host &&
+           recorded->port == current->port &&
+           recorded->transport == current->transport;
 }
 
 // ---------------------------------------------------------------------------

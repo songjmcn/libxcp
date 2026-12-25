@@ -9,6 +9,8 @@
 //     入队被拒不计失败）
 // ============================================================================
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,10 +24,12 @@ using calmcar::xcp::tools::ConnectionSource;
 using calmcar::xcp::tools::ConnectionState;
 using calmcar::xcp::tools::ConnectionStatusInput;
 using calmcar::xcp::tools::EndpointArguments;
+using calmcar::xcp::tools::EndpointFingerprint;
 using calmcar::xcp::tools::FormatConnectionStatus;
 using calmcar::xcp::tools::kProbeFailureThreshold;
 using calmcar::xcp::tools::LinkHealthPolicy;
 using calmcar::xcp::tools::ParseEndpointArguments;
+using calmcar::xcp::tools::ShouldAutoResumeOnEndpoint;
 
 /** @brief 便捷构造 endpoint 参数列表。 */
 std::vector<std::string> Args(std::initializer_list<std::string> values) {
@@ -146,6 +150,72 @@ TEST(XcpMasterConnectionPolicyTest, HealthPolicySkipDoesNotCountFailure) {
     EXPECT_EQ(policy.ConsecutiveFailures(), 1);
     EXPECT_FALSE(policy.Lost());
     EXPECT_TRUE(policy.OnFailure());
+}
+
+// ---------------------------------------------------------------------------
+// B2：自动恢复采样的端点一致性判定 ShouldAutoResumeOnEndpoint
+// ---------------------------------------------------------------------------
+
+/** @brief 便捷构造端点指纹。 */
+EndpointFingerprint Fingerprint(std::string host, std::uint16_t port,
+                                std::string transport) {
+    EndpointFingerprint fingerprint;
+    fingerprint.host = std::move(host);
+    fingerprint.port = port;
+    fingerprint.transport = std::move(transport);
+    return fingerprint;
+}
+
+TEST(XcpMasterAutoResumeEndpointTest, SameEndpointAllowsAutoResume) {
+    const auto recorded = Fingerprint("127.0.0.1", 5555, "tcp");
+    const auto current = Fingerprint("127.0.0.1", 5555, "tcp");
+    EXPECT_TRUE(ShouldAutoResumeOnEndpoint(recorded, current));
+}
+
+TEST(XcpMasterAutoResumeEndpointTest, DifferentHostBlocksAutoResume) {
+    const auto recorded = Fingerprint("127.0.0.1", 5555, "tcp");
+    const auto current = Fingerprint("192.168.1.10", 5555, "tcp");
+    EXPECT_FALSE(ShouldAutoResumeOnEndpoint(recorded, current));
+}
+
+TEST(XcpMasterAutoResumeEndpointTest, DifferentPortBlocksAutoResume) {
+    const auto recorded = Fingerprint("127.0.0.1", 5555, "tcp");
+    const auto current = Fingerprint("127.0.0.1", 5556, "tcp");
+    EXPECT_FALSE(ShouldAutoResumeOnEndpoint(recorded, current));
+}
+
+TEST(XcpMasterAutoResumeEndpointTest, DifferentTransportBlocksAutoResume) {
+    const auto recorded = Fingerprint("127.0.0.1", 5555, "tcp");
+    const auto current = Fingerprint("127.0.0.1", 5555, "udp");
+    EXPECT_FALSE(ShouldAutoResumeOnEndpoint(recorded, current));
+}
+
+TEST(XcpMasterAutoResumeEndpointTest, MissingRecordedBlocksAutoResume) {
+    const auto current = Fingerprint("127.0.0.1", 5555, "tcp");
+    EXPECT_FALSE(ShouldAutoResumeOnEndpoint(std::nullopt, current));
+}
+
+TEST(XcpMasterAutoResumeEndpointTest, MissingCurrentBlocksAutoResume) {
+    const auto recorded = Fingerprint("127.0.0.1", 5555, "tcp");
+    EXPECT_FALSE(ShouldAutoResumeOnEndpoint(recorded, std::nullopt));
+}
+
+TEST(XcpMasterAutoResumeEndpointTest, BothMissingBlocksAutoResume) {
+    EXPECT_FALSE(ShouldAutoResumeOnEndpoint(std::nullopt, std::nullopt));
+}
+
+TEST(XcpMasterAutoResumeEndpointTest, A2lEmptyHostSameEndpointAllowsAutoResume) {
+    // TCP 端点来自 A2L 时 host 可为空、port 可为 0；两侧一致仍应允许恢复。
+    const auto recorded = Fingerprint("", 0, "tcp");
+    const auto current = Fingerprint("", 0, "tcp");
+    EXPECT_TRUE(ShouldAutoResumeOnEndpoint(recorded, current));
+}
+
+TEST(XcpMasterAutoResumeEndpointTest, EmptyHostVsKnownHostBlocksAutoResume) {
+    // 一侧端点已知、另一侧来自 A2L 为空：视为不一致，保守不恢复。
+    const auto recorded = Fingerprint("", 0, "tcp");
+    const auto current = Fingerprint("127.0.0.1", 5555, "tcp");
+    EXPECT_FALSE(ShouldAutoResumeOnEndpoint(recorded, current));
 }
 
 }  // namespace
