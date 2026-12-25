@@ -132,6 +132,11 @@ jobs:
         run: echo "LD_LIBRARY_PATH=${{ steps.install-boost.outputs.BOOST_ROOT }}/lib" >> "$GITHUB_ENV"
 
       # RelWithDebInfo：TSan 报告需要可读行号，Release 的 -O3 会让栈帧失真
+      # 方案 A（B3）：把工具与示例也纳入 TSan 构建，使 XcpMasterWiring
+      # 接线测试能在 ThreadSanitizer 下驱动 xcp_master，覆盖 B1 标定视图
+      # 跨线程刷新路径。仅扩大 sanitizer 专项，不影响 build-linux 硬门。
+      # 注意：以下 run 是 YAML 折叠块，块内不能放 # 注释，否则会与命令
+      # 折叠成同一行，被 shell 当作注释截断后续参数。
       - name: Configure（ThreadSanitizer）
         run: >
           cmake -B build-tsan -S . -G Ninja
@@ -139,9 +144,6 @@ jobs:
           -DCMAKE_POSITION_INDEPENDENT_CODE=ON
           -DLIBXCP_SANITIZER=thread
           -DLIBXCP_BUILD_TESTS=ON
-          # 方案 A（B3）：把工具与示例也纳入 TSan 构建，使 XcpMasterWiring
-          # 接线测试能在 ThreadSanitizer 下驱动 xcp_master，覆盖 B1 标定视图
-          # 跨线程刷新路径。仅扩大 sanitizer 专项，不影响 build-linux 硬门。
           -DLIBXCP_BUILD_TOOLS=ON
           -DLIBXCP_BUILD_EXAMPLES=ON
           -DLIBXCP_ENABLE_LOG=OFF
