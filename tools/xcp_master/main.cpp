@@ -673,18 +673,20 @@ public:
         auto search_input = Input(&preview_filter_, search_options);
         // 预览列表可能是 198k 行，FTXUI Menu 会为每一行构造元素，
         // 单帧耗时约 170 ms；改用只构造可视行的虚拟菜单。
+        // 目录页 Enter 只打开详情弹窗：展开、单次读取与标定表单只在
+        // 「观测名单」/「标定名单」视图进行。
         auto windowed_preview_menu =
             std::make_shared<calmcar::xcp::tools::WindowedMenu>(
                 &preview_labels_, &preview_selected_,
                 calmcar::xcp::tools::WindowedMenuOptions{
-                    [this] { ActivatePreviewRow(); }});
+                    [this] { OpenPreviewDetails(); }});
         preview_menu_typed_ = windowed_preview_menu.get();
         ftxui::Component preview_menu = windowed_preview_menu;
         // 观测目录只留搜索框 + 列表两控件；"仅采样"职责由独立的观测名单视图承接。
         auto preview_view =
             Container::Vertical({search_input, preview_menu});
 
-        // 观测名单视图：只列已加入观测集合的符号，共享预览行模型与展开状态。
+        // 观测名单视图：只列已加入观测集合的符号，是唯一保留展开与实时值的视图。
         auto windowed_watched_menu =
             std::make_shared<calmcar::xcp::tools::WindowedMenu>(
                 &watched_labels_, &watched_selected_,
@@ -699,7 +701,7 @@ public:
             std::make_shared<calmcar::xcp::tools::WindowedMenu>(
                 &catalog_labels_, &catalog_selected_,
                 calmcar::xcp::tools::WindowedMenuOptions{
-                    [this] { ActivateCatalogRow(); }});
+                    [this] { OpenCatalogDetails(); }});
         catalog_menu_typed_ = windowed_catalog_menu.get();
         ftxui::Component catalog_menu = windowed_catalog_menu;
         auto catalog_view =
@@ -722,6 +724,9 @@ public:
              result_view, log_view},
             &view_selected_);
         MenuOption view_options = MenuOption::Horizontal();
+        // 鼠标点击/方向键切标签同样改写 view_selected_：把「按需重建 + 焦点
+        // 移交」也挂到 on_change 上，避免只有 F2 路径刷新而进入视图看到旧快照。
+        view_options.on_change = [this] { OnViewSelectionChanged(); };
         auto view_menu = Menu(&view_labels_, &view_selected_, view_options);
         view_menu_ = view_menu;
         preview_menu_focus_ = preview_menu;
@@ -1009,9 +1014,10 @@ public:
                              "名单 | F6 切换观测 | F3 详情 | F2 切换视图";
             } else if (view_selected_ == 2) {
                 help = compact
-                           ? "Tab焦点 | Enter/F4标定 | F3详情 | F7命令 | F2视图"
-                           : "Tab 目录内焦点 | Enter/F4 打开标定表单并登记 | "
-                             "F3 只读详情 | F7 输入命令 | F2 切换视图";
+                           ? "Tab焦点 | Enter详情 | F6登记 | F3详情 | F7命令 | "
+                             "F2视图"
+                           : "Tab 目录内焦点 | Enter 只读详情 | F6 登记/取消登记 "
+                             "| F3 只读详情 | F7 输入命令 | F2 切换视图";
             } else if (view_selected_ == 1) {
                 help = compact
                            ? "↑↓选择 | Enter展开/读取 | F3详情 | F6/Del移出 | "
@@ -1024,10 +1030,9 @@ public:
                                  "浏览 | F5 停止";
             } else if (preview_menu->Focused()) {
                 help = compact
-                           ? "Tab焦点 | Enter展开 | F3详情 | F4标定 | F6观测 | "
-                             "F7命令"
-                           : "Tab 预览内焦点 | Enter 展开/读取 | F3 只读详情 "
-                             "| F4 标定 | F6 切换观测成员 | F7 输入命令";
+                           ? "Tab焦点 | Enter详情 | F6观测 | F7命令 | F2视图"
+                           : "Tab 预览内焦点 | Enter 只读详情 | F6 切换观测成员 "
+                             "| F7 输入命令 | F2 切换视图";
             } else if (search_input->Focused()) {
                 help = compact ? "Tab焦点 | Enter搜索 | F7命令 | F5停止"
                                : "Tab 预览内焦点 | Enter 搜索A2L元数据 | "
@@ -1039,7 +1044,8 @@ public:
             }
             // 连接快捷键在任意非模态页面都可用（§8.2）。
             if (!modal_visible_) {
-                help += compact ? " | F9连 F10断" : " | F9 连接/重连 | F10 断开";
+                help += compact ? " | F8启停 F9连 F10断"
+                                : " | F8 观测启停 | F9 连接/重连 | F10 断开";
             }
             const auto dimensions =
                 current_layout_.too_small
@@ -1181,8 +1187,8 @@ public:
             if (modal_visible_) {
                 if (event == Event::F2 || event == Event::F3 ||
                     event == Event::F4 || event == Event::F6 ||
-                    event == Event::F7 || event == Event::F9 ||
-                    event == Event::F10)
+                    event == Event::F7 || event == Event::F8 ||
+                    event == Event::F9 || event == Event::F10)
                     return true;
                 if (event == Event::F5) {
                     if (variable_modal_.Page() ==
@@ -1219,6 +1225,17 @@ public:
             // 安全停止及模式切换优先于输入组件，且不会提交当前草稿。
             if (event == Event::F5) {
                 SubmitCommand("stop");
+                return true;
+            }
+            // 观测启停快捷键：任一采样在运行 → stop；否则 → watch（复用
+            // StartWatch 的守卫与空名单提示）。
+            if (event == Event::F8) {
+                const auto action = calmcar::xcp::tools::ObservationToggleAction(
+                    watching_.load(), daq_running_.load());
+                SubmitCommand(action ==
+                                      calmcar::xcp::tools::ObservationToggleCommand::Stop
+                                  ? "stop"
+                                  : "watch");
                 return true;
             }
             // 连接生命周期快捷键（§8.2）：F9 连接/重连，F10 断开。
@@ -1274,6 +1291,8 @@ public:
                     return true;
                 }
             }
+            // 观测目录（视图 0）：Enter/F3 只读详情（Enter 由菜单 on_enter
+            // 承接），F6 切换观测选中，F4 只提示标定入口在标定名单。
             if (input_mode_.AllowsVariableListAction(view_selected_,
                                                       preview_menu->Focused()) &&
                 view_selected_ == 0) {
@@ -1282,7 +1301,8 @@ public:
                     return true;
                 }
                 if (event == Event::F4) {
-                    OpenCalibration();
+                    Say("标定请在可标定目录按 F6 登记后，到标定名单按 "
+                        "Enter/F4 打开标定表单。");
                     return true;
                 }
                 if (event == Event::F3) {
@@ -1290,18 +1310,18 @@ public:
                     return true;
                 }
             }
-            // 可标定目录（视图 2）：F4/Enter 打开标定表单并自动登记；F6 拒绝；
-            // F3 打开只读详情。
+            // 可标定目录（视图 2）：Enter/F3 只读详情（Enter 由菜单 on_enter
+            // 承接），F6 在标定名单中登记/取消登记，F4 只提示标定入口。
             if (input_mode_.AllowsVariableListAction(view_selected_,
                                                       catalog_menu->Focused()) &&
                 view_selected_ == 2) {
                 if (event == Event::F6) {
-                    Say("可标定目录不支持 F6 观测采样；请切到观测目录视图选择 "
-                        "MEASUREMENT。");
+                    ToggleCatalogRegistration();
                     return true;
                 }
                 if (event == Event::F4) {
-                    ActivateCatalogRow();
+                    Say("标定表单请在「标定名单」打开：可标定目录按 F6 登记后，"
+                        "切到标定名单按 Enter/F4。");
                     return true;
                 }
                 if (event == Event::F3) {
@@ -1453,11 +1473,7 @@ public:
             if (event == Event::F2) {
                 view_selected_ = calmcar::xcp::tools::NextViewIndex(
                     view_selected_, view_labels_.size());
-                // 名单/目录视图按需重建：进入时才扫描名单与观测模型。
-                if (view_selected_ == 3) RebuildCalibrationView();
-                if (view_selected_ == 2) RebuildCatalogLabels();
-                if (view_selected_ == 1) RebuildWatchedLabels();
-                if (!input_mode_.InCommandMode()) TakeFocusForView();
+                OnViewSelectionChanged();
                 return true;
             }
             return false;
@@ -1744,6 +1760,22 @@ private:
         return "  └ 尚无可显示的完整样本";
     }
 
+    /**
+     * @brief 视图切换后的统一处理：按需重建视图行数据并移交焦点。
+     * @details F2 循环切换与鼠标点击视图标签两条路径都走这里（标签 Menu 的
+     *          on_change 也挂到本函数）。只有 ViewNeedsRebuildOnEnter 为真的
+     *          视图才重建，避免进入名单/目录时看到旧快照。
+     * @note 必须在主线程（事件循环）上调用。
+     */
+    void OnViewSelectionChanged() {
+        if (calmcar::xcp::tools::ViewNeedsRebuildOnEnter(view_selected_)) {
+            if (view_selected_ == 3) RebuildCalibrationView();
+            if (view_selected_ == 2) RebuildCatalogLabels();
+            if (view_selected_ == 1) RebuildWatchedLabels();
+        }
+        if (!input_mode_.InCommandMode()) TakeFocusForView();
+    }
+
     /** @brief 在界面线程重建父行/动作行/数据行并保留行身份。 */
     /**
      * @brief 重建「标定」视图的行数据与菜单文本。
@@ -1827,6 +1859,19 @@ private:
         if (screen_) screen_->PostEvent(ftxui::Event::Custom);
     }
 
+    /**
+     * @brief 请求刷新「标定」视图的行数据（登记/取消登记成功后调用）。
+     * @details `calmark`/`calunmark` 命令在命令 worker 线程执行，而标定视图的
+     *          行数据只由 UI 线程读写（如不持锁的 SelectedCalibrationViewName）；
+     *          因此经 screen_->Post 把重建排进 UI 线程的下一轮事件，与 F6 的
+     *          UI 线程路径共用同一段重建代码。screen_ 为空（尚未进入 Run，
+     *          如工程配置预置阶段）时不排任务，由调用方自行同步重建。
+     */
+    void RequestCalibrationViewRefresh() {
+        if (screen_ == nullptr) return;
+        screen_->Post(ftxui::Closure([this] { RebuildCalibrationView(); }));
+    }
+
     /** @brief 标定视图里对选中行按 Enter/F4：打开标定表单。 */
     void ActivateCalibrationViewRow() {
         const auto name = SelectedCalibrationViewName();
@@ -1898,6 +1943,12 @@ private:
             .name;
     }
 
+    /**
+     * @brief 重建「观测目录」概览行：只列父行，不显示实时值也不展开。
+     * @details 目录行格式为 `名称 | 采 | 类型短标签`；样本到达不会让本表
+     *          变化，因此增量刷新只更新观测名单。锁序与观测名单一致：
+     *          output_mutex_ → watched_mutex_。
+     */
     void RebuildPreviewLabels() {
         // 性能观测：整表重建是 O(候选数) 的热路径，耗时直接决定界面响应。
         const PerfStopwatch stopwatch;
@@ -1914,12 +1965,7 @@ private:
         preview_rows_.clear();
         observation_symbol_count_ = 0;
         std::vector<PreviewRowSource> row_sources;
-        std::unordered_map<
-            std::string,
-            std::optional<calmcar::xcp::tools::ObservationSnapshot>>
-            samples_by_name;
         std::unordered_map<std::string, bool> watched_by_name;
-        std::unordered_map<std::string, std::string> read_reasons_by_name;
         std::lock_guard lock(output_mutex_);
         std::lock_guard watched_lock(watched_mutex_);
         for (const auto& symbol : preview_symbols_) {
@@ -1931,26 +1977,12 @@ private:
             ++observation_symbol_count_;
             const bool watched = std::find(watched_.begin(), watched_.end(),
                                            name) != watched_.end();
-            const auto sample = observation_model_.Find(name);
-            const bool expanded = expanded_preview_names_.contains(name);
-            const bool has_sample = sample.has_value() && sample->has_value;
-            const auto read_reason = PreviewReadUnsupportedReason(symbol);
-            const bool manual_read_available =
-                (!watching_.load() || !watched) && !DaqRunning() &&
-                read_reason.empty();
-            row_sources.push_back(
-                {name, expanded, has_sample, has_sample && sample->is_array,
-                 has_sample && sample->is_array ? sample->array_values.size()
-                                                : 0U,
-                 !symbol.dimensions.empty(), manual_read_available});
-            samples_by_name.emplace(name, sample);
+            // 目录只列父行：不展开、无读取动作行，也不读取样本。
+            row_sources.push_back({name, false, false, false, 0U, false, false});
             watched_by_name.emplace(name, watched);
-            read_reasons_by_name.emplace(name, read_reason);
         }
-
         preview_rows_ = BuildPreviewRows(row_sources);
-        // 行索引与标签同批生成：索引让观测更新只重算该符号占据的行，
-        // 避免 198k 候选规模下每次采样都重建整表。
+        // 行索引与标签同批生成：索引让观测更新只重算表格中符号占据的行。
         preview_row_index_.Rebuild(preview_rows_);
         for (const auto& row : preview_rows_) {
             preview_visible_names_.push_back(row.symbol_name);
@@ -1964,20 +1996,14 @@ private:
                 preview_visible_index_.try_emplace(row.symbol_name,
                                                    preview_labels_.size());
             }
-            const auto sample_it = samples_by_name.find(row.symbol_name);
             const auto watched_it = watched_by_name.find(row.symbol_name);
-            const auto reason_it = read_reasons_by_name.find(row.symbol_name);
-            const std::optional<calmcar::xcp::tools::ObservationSnapshot>
-                sample = sample_it == samples_by_name.end()
-                             ? std::nullopt
-                             : sample_it->second;
             const bool watched =
                 watched_it != watched_by_name.end() && watched_it->second;
-            const std::string read_reason =
-                reason_it == read_reasons_by_name.end() ? std::string()
-                                                        : reason_it->second;
-            preview_labels_.push_back(FormatPreviewRowLabel(
-                row, symbol, sample, watched, read_reason));
+            preview_labels_.push_back(
+                symbol == nullptr
+                    ? row.symbol_name + " | A2L候选已失效（Del 清理）"
+                    : calmcar::xcp::tools::FormatObservationOverviewLabel(
+                          *symbol, watched, current_layout_.compact));
         }
 
         // 空搜索结果也留一个不可操作的菜单占位行，保持列表可聚焦。
@@ -2020,27 +2046,29 @@ private:
             preview_active_filter_.empty() ? "*" : preview_active_filter_;
         preview_status_ = "结果筛选 " + active_filter + "：匹配 " +
                           std::to_string(observation_symbol_count_) +
-                          " 个变量；当前显示 " +
+                          " 个观测变量；当前显示 " +
                           std::to_string(preview_rows_.size()) +
-                          " 行 | Enter 展开/读取，F3 详情，F4 标定，F6 "
-                          "观测，F7 命令";
+                          " 行 | Enter 详情，F6 观测，F7 命令";
         if (preview_filter_ != preview_active_filter_)
             preview_status_ += " | 搜索框是未提交草稿";
-        // 性能日志：候选数、展开后的行数与真实耗时一并记录，便于定位 A2L 规模影响。
+        // 性能日志：候选数与行数一并记录，便于定位 A2L 规模影响。
         LIBXCP_LOG_INFO(
-            "UI 整表重建耗时 {:.1f} ms（候选 {} 个 / 展开后 {} 行）",
+            "UI 整表重建耗时 {:.1f} ms（候选 {} 个 / 概览 {} 行）",
             stopwatch.ElapsedMs(), preview_symbols_.size(),
             preview_rows_.size());
     }
 
     /**
-     * @brief 重建「可标定目录」的行数据与菜单文本。
+     * @brief 重建「可标定目录」概览行与菜单文本。
      * @details 只列静态写入资格成立的 CHARACTERISTIC；行格式：
-     *          `name | 值[单位] | 已登记(若已登记) | 类型短标签`。
+     *          `name | 已登记(若已登记) | 类型短标签`，不含实时值与单位。
+     *          登记状态在 calibrate_mutex_ 下读取（锁序 output → watched →
+     *          calibrate；calmark/calunmark 均在放锁后调用本函数）。
      */
     void RebuildCatalogLabels() {
         std::lock_guard lock(output_mutex_);
         std::lock_guard watched_lock(watched_mutex_);
+        std::lock_guard calibrate_lock(calibrate_mutex_);
         // clear 必须在锁内：worker 线程 calmark 路径会调用本函数，
         // 与 UI 线程读 catalog_labels_ 存在竞态窗口。
         catalog_labels_.clear();
@@ -2052,14 +2080,14 @@ private:
                 calmcar::xcp::tools::SymbolDisplayCategory::Calibratable)
                 continue;
             const auto name = QualifiedName(symbol);
-            const auto registered =
+            const bool registered =
                 std::find(calibrate_names_.begin(), calibrate_names_.end(),
                           name) != calibrate_names_.end();
-            const auto sample = observation_model_.Find(name);
             catalog_symbols_index_.emplace(name, index);
             catalog_row_by_name_.emplace(name, catalog_labels_.size());
             catalog_labels_.push_back(
-                FormatCatalogLabel(symbol, sample, registered));
+                calmcar::xcp::tools::FormatCalibrationOverviewLabel(
+                    symbol, registered, current_layout_.compact));
         }
         catalog_symbol_count_ = catalog_symbols_index_.size();
         if (catalog_labels_.empty()) {
@@ -2075,57 +2103,15 @@ private:
                           std::to_string(catalog_symbol_count_) +
                           " 个可标定变量；当前显示 " +
                           std::to_string(catalog_symbol_count_) +
-                          " 行 | Enter/F4 打开标定表单并自动登记，F3 详情";
+                          " 行 | Enter 详情，F6 登记，F7 命令";
         if (preview_filter_ != preview_active_filter_)
             catalog_status_ += " | 搜索框是未提交草稿";
     }
 
-    /** @brief 格式化可标定目录的一行。 */
-    std::string FormatCatalogLabel(
-        const SymbolInfo& symbol,
-        const std::optional<calmcar::xcp::tools::ObservationSnapshot>& sample,
-        bool registered) const {
-        const auto name = QualifiedName(symbol);
-        std::string value = "—";
-        if (sample.has_value() && sample->has_value && !sample->is_array) {
-            value = sample->value;
-            if (!symbol.conversion.unit.empty())
-                value += " " + symbol.conversion.unit;
-            if (sample->stale) value += "（旧值）";
-            if (sample->stopped) value += "（已停止）";
-        }
-        std::string label = name + " | " + value;
-        if (registered) label += " | 已登记";
-        label += " | " + calmcar::xcp::tools::FormatSymbolTypeLabel(
-                            symbol, KindName(symbol),
-                            current_layout_.compact);
-        return label;
-    }
-
-    /** @brief 可标定目录里对选中行按 Enter/F4：打开标定表单并自动登记。 */
-    void ActivateCatalogRow() {
-        // 锁内只复制选中行标签，放锁后再打开表单：
-        // OpenCalibrationFor 内部会再次获取 output_mutex_（Say/Rebuild*），
-        // 持锁跨越会自死锁（非递归锁）。与观测视图 OpenCalibration 模式一致。
-        std::string label;
-        {
-            std::lock_guard lock(output_mutex_);
-            if (catalog_selected_ < 0 ||
-                static_cast<std::size_t>(catalog_selected_) >=
-                    catalog_labels_.size())
-                return;
-            label = catalog_labels_[catalog_selected_];
-        }
-        // 由标签反查符号名：占位行不含 " | "，返回空则不动作。
-        const auto name = calmcar::xcp::tools::CatalogRowSymbolName(label);
-        if (!name.has_value()) return;
-        OpenCalibrationFor(*name);
-    }
-
     /** @brief 可标定目录里按 F3：打开只读详情。 */
     void OpenCatalogDetails() {
-        // 同 ActivateCatalogRow：锁内复制标签，放锁后再打开详情，
-        // 避免 OpenDetailsFor 失败分支经 Say 重入 output_mutex_ 自死锁。
+        // 锁内复制标签，放锁后再打开详情，避免 OpenDetailsFor 失败分支
+        // 经 Say 重入 output_mutex_ 自死锁。
         std::string label;
         {
             std::lock_guard lock(output_mutex_);
@@ -2141,10 +2127,49 @@ private:
     }
 
     /**
+     * @brief 可标定目录 F6：把选中符号登记/取消登记进标定名单。
+     * @details 复用 CalibrationMark/CalibrationUnmark，保持与 calmark/calunmark
+     *          相同的写入资格拒绝、幂等提示与 DAQ 守卫；只登记不写 ECU，也不
+     *          打开标定表单。占位行（反查不到符号名）不动作。
+     */
+    void ToggleCatalogRegistration() {
+        // 锁内复制标签，放锁后再调 CalibrationMark/Unmark：二者内部的
+        // Say/RebuildCatalogLabels 会再次获取 output_mutex_（非递归锁）。
+        std::string label;
+        {
+            std::lock_guard lock(output_mutex_);
+            if (catalog_selected_ < 0 ||
+                static_cast<std::size_t>(catalog_selected_) >=
+                    catalog_labels_.size())
+                return;
+            label = catalog_labels_[catalog_selected_];
+        }
+        const auto name = calmcar::xcp::tools::CatalogRowSymbolName(label);
+        if (!name.has_value()) return;
+        const auto found = database_.Find(*name);
+        if (!found.HasValue()) {
+            Say("Find 失败: " + found.ErrorInfo().message);
+            return;
+        }
+        const auto canonical = QualifiedName(found.Value());
+        bool registered = false;
+        {
+            std::lock_guard lock(calibrate_mutex_);
+            registered = std::find(calibrate_names_.begin(),
+                                   calibrate_names_.end(),
+                                   canonical) != calibrate_names_.end();
+        }
+        if (registered)
+            CalibrationUnmark(canonical);
+        else
+            CalibrationMark(canonical);
+    }
+
+    /**
      * @brief 重建「观测名单」视图的行数据与菜单文本。
      * @details 只列已加入观测集合（watched_）且分类为 Observation 的符号；
-     *          共享预览行模型（BuildPreviewRows/FormatPreviewRowLabel）与展开
-     *          状态（expanded_preview_names_）：任一视图展开数组，另一视图同步。
+     *          共享预览行模型（BuildPreviewRows/FormatPreviewRowLabel）；展开
+     *          状态（expanded_preview_names_）只影响本视图（观测目录已无展开行）。
      *          锁序与 RebuildPreviewLabels 一致：output_mutex_ → watched_mutex_。
      *          只由 UI 线程调用（F2 进入、搜索应用、刷新闭包、展开切换）。
      */
@@ -2293,14 +2318,14 @@ private:
     }
 
     /**
-     * @brief 观测名单的展开切换：与观测目录共享 expanded_preview_names_。
+     * @brief 观测名单的展开切换：记录在 expanded_preview_names_ 中。
      * @param name 要展开/折叠的符号规范名。
-     * @details 展开状态变化后同步重建两个视图，保持父/子行布局一致。
+     * @details 观测目录已无展开行，展开状态只影响观测名单，重建名单即可；
+     *          顺带清掉该符号在观测目录中可能残留的旧展开状态。
      */
     void ToggleWatchedExpansion(const std::string& name) {
         const auto [expanded, inserted] = expanded_preview_names_.insert(name);
         if (!inserted) expanded_preview_names_.erase(expanded);
-        RebuildPreviewLabels();
         RebuildWatchedLabels();
         if (screen_) screen_->PostEvent(ftxui::Event::Custom);
     }
@@ -2375,10 +2400,11 @@ private:
     }
 
     /**
-     * @brief 只刷新某个符号占据的行，避免高速采样时重建整张表。
+     * @brief 只刷新观测名单中某个符号占据的行，避免高速采样时重建整张表。
      * @param name 符号规范名。
      * @note 展开符号的父行与全部子值行一起刷新，代价为 O(该符号行数)；
-     *       符号不在当前可见行集合时什么也不做。
+     *       符号不在当前观测名单行集合时什么也不做。两个目录概览页不含
+     *       实时值，因此这里不再触碰它们的文本。
      */
     void UpdatePreviewLabel(const std::string& name) {
         std::lock_guard lock(output_mutex_);
@@ -2389,65 +2415,14 @@ private:
         const bool watched =
             std::find(watched_.begin(), watched_.end(), name) != watched_.end();
         const auto sample = observation_model_.Find(name);
-        // 可标定目录也走同一增量刷新：该符号在目录行中时同步刷新其行。
-        if (const auto row_it = catalog_row_by_name_.find(name);
-            row_it != catalog_row_by_name_.end() &&
-            row_it->second < catalog_labels_.size()) {
-            const bool registered =
-                std::find(calibrate_names_.begin(), calibrate_names_.end(),
-                          name) != calibrate_names_.end();
-            catalog_labels_[row_it->second] =
-                FormatCatalogLabel(symbol, sample, registered);
-        }
         const auto read_reason = PreviewReadUnsupportedReason(symbol);
-        static_cast<void>(calmcar::xcp::tools::RefreshPreviewRows(
-            preview_labels_, preview_row_index_, name,
-            [&](std::size_t row_index) {
-                return FormatPreviewRowLabel(preview_rows_[row_index], &symbol,
-                                             sample, watched, read_reason);
-            }));
-        // 观测名单也走同一增量刷新：行索引覆盖该符号的父行与全部子行。
+        // 观测名单行含实时值：行索引覆盖该符号的父行与全部子行。
         static_cast<void>(calmcar::xcp::tools::RefreshPreviewRows(
             watched_labels_, watched_row_index_, name,
             [&](std::size_t row_index) {
                 return FormatPreviewRowLabel(watched_rows_[row_index], &symbol,
                                              sample, watched, read_reason);
             }));
-    }
-
-    /** @brief 在预览列表中原位展开或折叠当前父变量行。 */
-    void TogglePreviewExpansion() {
-        if (terminal_too_small_.load() || preview_selected_ < 0 ||
-            static_cast<std::size_t>(preview_selected_) >= preview_rows_.size())
-            return;
-        const auto& row = preview_rows_[preview_selected_];
-        if (row.symbol_name.empty() || row.is_child) return;
-        const auto [expanded, inserted] =
-            expanded_preview_names_.insert(row.symbol_name);
-        if (!inserted) expanded_preview_names_.erase(expanded);
-        RebuildPreviewLabels();
-        // 展开状态与观测名单共享：同步重建名单视图保持布局一致。
-        RebuildWatchedLabels();
-        if (screen_) screen_->PostEvent(ftxui::Event::Custom);
-    }
-
-    /** @brief 根据当前行类型展开变量或发起独立的一次性读取。 */
-    void ActivatePreviewRow() {
-        if (preview_selected_ < 0 ||
-            static_cast<std::size_t>(preview_selected_) >= preview_rows_.size())
-            return;
-        const auto row = preview_rows_[preview_selected_];
-        if (row.symbol_name.empty()) return;
-        switch (calmcar::xcp::tools::ActionForPreviewRow(row)) {
-            case calmcar::xcp::tools::PreviewRowAction::ToggleExpansion:
-                TogglePreviewExpansion();
-                break;
-            case calmcar::xcp::tools::PreviewRowAction::ReadOnce:
-                SubmitPreviewReadOnce(row.symbol_name);
-                break;
-            case calmcar::xcp::tools::PreviewRowAction::Ignore:
-                break;
-        }
     }
 
     /** @brief 将展开行的一次性读取提交到后台命令线程。 */
@@ -2474,15 +2449,6 @@ private:
                            std::nullopt, std::optional<std::string>{name}))
             RecordObservationFailure(name, "单次读取未能进入命令队列。",
                                      LocalTimestamp());
-    }
-
-    /** @brief 从预览列表进入独立标定表单；不改变观测集合。 */
-    void OpenCalibration() {
-        if (terminal_too_small_.load() || preview_selected_ < 0 ||
-            static_cast<std::size_t>(preview_selected_) >= preview_rows_.size())
-            return;
-        const auto name = preview_rows_[preview_selected_].symbol_name;
-        OpenCalibrationFor(name);
     }
 
     /**
@@ -3340,17 +3306,18 @@ private:
     void PrintHelp() const {
         Say("命令：list [pattern|all] | more | info <name> | remove <name> "
             "| read <name> | watch | stop | write <name> <value> | find "
-            "[pattern] | quit；变量预览 Enter 展开/折叠，F3 只读详情，"
-            "F4 标定、F6 观测成员，F7 进入命令、Esc 返回预览。");
+            "[pattern] | quit；观测目录 Enter 只读详情、F6 切换观测成员；"
+            "观测名单 Enter 展开/单次读取；F8 观测启停（运行中→停止，否则→"
+            "启动），F7 进入命令、Esc 返回预览。");
         Say("连接：connect 建立连接 | disconnect 断开（保留名单/配置）| "
             "reconnect 断开重连 | endpoint [host port] 查看/修改待生效端点"
             "（仅未连接时可改）；F9 连接/重连，F10 断开。");
         Say("工程配置：calmark <name> 登记标定对象（只登记不写入）、"
             "calunmark <name> 取消登记、callist 查看标定名单、"
             "save [path] 保存工程配置文件（缺省存到可执行文件目录）。");
-        Say("标定视图：F2 切到「标定」查看已登记名单；Enter/F4 打开标定表单，"
-            "Del 移出名单，F6 切换观测，F3 只读详情。"
-            "在变量预览按 F4 也会自动登记该对象。");
+        Say("可标定目录：Enter 只读详情、F6 在标定名单登记/取消登记。"
+            "标定名单：F2 切到「标定」查看已登记名单；Enter/F4 打开标定表单，"
+            "Del 移出名单，F6 切换观测，F3 只读详情。");
         Say("mode=" + options_.mode +
             (options_.mode == "poll"
                  ? "；watch 按目标周期 " +
@@ -3624,7 +3591,11 @@ private:
         }
         Say(added ? "已登记标定对象: " + canonical
                   : "该变量已在标定名单: " + canonical);
-        if (added) RebuildCatalogLabels();
+        if (added) {
+            RebuildCatalogLabels();
+            // 登记后标定名单也变了：经 UI 线程刷新视图行，避免切过去仍是旧快照。
+            RequestCalibrationViewRefresh();
+        }
     }
 
     /**
@@ -3651,7 +3622,11 @@ private:
         }
         Say(removed ? "已取消标定对象: " + canonical
                     : "该变量不在标定名单: " + canonical);
-        if (removed) RebuildCatalogLabels();
+        if (removed) {
+            RebuildCatalogLabels();
+            // 取消登记后同步刷新标定名单视图（与登记路径一致）。
+            RequestCalibrationViewRefresh();
+        }
     }
 
     /** @brief 列出当前标定名单（按登记顺序）。 */

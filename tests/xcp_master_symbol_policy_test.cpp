@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -6,6 +7,7 @@
 #include "gtest/gtest.h"
 #include "libxcp/a2l/a2l_types.hpp"
 #include "tools/xcp_master/calibration_policy.hpp"
+#include "tools/xcp_master/symbol_policy.hpp"
 
 namespace {
 
@@ -28,6 +30,9 @@ using calmcar::xcp::tools::MakeElementPageRange;
 using calmcar::xcp::tools::NextElementPageStart;
 using calmcar::xcp::tools::ParseElementIndex;
 using calmcar::xcp::tools::ResolveDaqEventCandidate;
+using calmcar::xcp::tools::FormatCalibrationOverviewLabel;
+using calmcar::xcp::tools::FormatObservationOverviewLabel;
+using calmcar::xcp::a2l::AsamDataType;
 using calmcar::xcp::tools::SymbolDaqObservationUnsupportedReason;
 using calmcar::xcp::tools::SymbolDisplayCategory;
 using calmcar::xcp::tools::SymbolDetailReadUnsupportedReason;
@@ -709,6 +714,54 @@ TEST(XcpMasterSymbolPolicyTest, CatalogRowSymbolNameParsesFirstColumn) {
     EXPECT_FALSE(CatalogRowSymbolName("").has_value());
     // 分隔符在首位（空名称）视为畸形行。
     EXPECT_FALSE(CatalogRowSymbolName(" | 123").has_value());
+}
+
+/** @brief 观测目录概览行：第二列为选中标记，类型尾置，且不含实时值列。 */
+TEST(XcpMasterSymbolPolicyTest, ObservationOverviewLabelMarksSelection) {
+    SymbolInfo symbol;
+    symbol.name = "EngineSpeed";
+    symbol.kind = SymbolKind::Measurement;
+    symbol.data_type = AsamDataType::ULong;
+    symbol.element_size_bytes = 4;
+
+    const std::string watched =
+        FormatObservationOverviewLabel(symbol, /*watched=*/true, false);
+    const std::string idle =
+        FormatObservationOverviewLabel(symbol, /*watched=*/false, false);
+    EXPECT_EQ(watched, "EngineSpeed | 采 | 测量 U32");
+    EXPECT_EQ(idle, "EngineSpeed | — | 测量 U32");
+    // 只有三列（名称/选中/类型），没有样本值或单位所在的值列。
+    EXPECT_EQ(std::count(watched.begin(), watched.end(), '|'), 2);
+    EXPECT_EQ(watched.find("12.5"), std::string::npos);
+    EXPECT_EQ(watched.find(" rpm"), std::string::npos);
+    EXPECT_EQ(watched.find("--"), std::string::npos);
+    // 紧凑模式只缩短类型标签，不影响选中标记。
+    EXPECT_EQ(FormatObservationOverviewLabel(symbol, true, true),
+              "EngineSpeed | 采 | 测量 U32");
+}
+
+/** @brief 可标定目录概览行：第二列为登记态，类型尾置，且不含实时值列。 */
+TEST(XcpMasterSymbolPolicyTest, CalibrationOverviewLabelMarksRegistration) {
+    SymbolInfo symbol;
+    symbol.name = "Gain";
+    symbol.kind = SymbolKind::Characteristic;
+    symbol.characteristic_type = CharacteristicType::Value;
+    symbol.data_type = AsamDataType::Float32;
+    symbol.element_size_bytes = 4;
+
+    const std::string registered =
+        FormatCalibrationOverviewLabel(symbol, /*registered=*/true, false);
+    const std::string idle =
+        FormatCalibrationOverviewLabel(symbol, /*registered=*/false, false);
+    EXPECT_EQ(registered, "Gain | 已登记 | 特性/VALUE F32");
+    EXPECT_EQ(idle, "Gain | — | 特性/VALUE F32");
+    EXPECT_EQ(std::count(registered.begin(), registered.end(), '|'), 2);
+    EXPECT_EQ(registered.find("12.5"), std::string::npos);
+    EXPECT_EQ(registered.find("单位"), std::string::npos);
+    EXPECT_EQ(idle.find("已登记"), std::string::npos);
+    // 紧凑模式仍展示登记态与类型。
+    EXPECT_EQ(FormatCalibrationOverviewLabel(symbol, true, true),
+              "Gain | 已登记 | 特性/VALUE F32");
 }
 
 }  // namespace

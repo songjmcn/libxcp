@@ -24,6 +24,8 @@ using calmcar::xcp::tools::LatestObservationModel;
 using calmcar::xcp::tools::NextCatalogFocusTarget;
 using calmcar::xcp::tools::NextPreviewFocusTarget;
 using calmcar::xcp::tools::NextViewIndex;
+using calmcar::xcp::tools::ObservationToggleAction;
+using calmcar::xcp::tools::ObservationToggleCommand;
 using calmcar::xcp::tools::PanelViewport;
 using calmcar::xcp::tools::PreviewFocusTarget;
 using calmcar::xcp::tools::PreviewRowAction;
@@ -33,6 +35,7 @@ using calmcar::xcp::tools::TuiInputModeState;
 using calmcar::xcp::tools::TuiLayoutMetrics;
 using calmcar::xcp::tools::VariableModalPage;
 using calmcar::xcp::tools::VariableModalState;
+using calmcar::xcp::tools::ViewNeedsRebuildOnEnter;
 
 /** @brief 验证面板缓冲在未满时保留插入顺序。 */
 TEST(BoundedLineBufferTest, PreservesInsertionOrder) {
@@ -591,6 +594,19 @@ TEST(ViewSelectionTest, CyclesAndHandlesEmptyViewList) {
     EXPECT_EQ(NextViewIndex(2, 0), 0);
 }
 
+/** @brief 进入名单/目录视图需要重建快照；观测目录、结果、日志不需要。 */
+TEST(ViewSelectionTest, RebuildOnEnterCoversListAndCatalogViewsOnly) {
+    EXPECT_TRUE(ViewNeedsRebuildOnEnter(1));
+    EXPECT_TRUE(ViewNeedsRebuildOnEnter(2));
+    EXPECT_TRUE(ViewNeedsRebuildOnEnter(3));
+    EXPECT_FALSE(ViewNeedsRebuildOnEnter(0));
+    EXPECT_FALSE(ViewNeedsRebuildOnEnter(4));
+    EXPECT_FALSE(ViewNeedsRebuildOnEnter(5));
+    // 越界索引不触发任何重建：谓词只做编号比较，不访问视图数组。
+    EXPECT_FALSE(ViewNeedsRebuildOnEnter(-1));
+    EXPECT_FALSE(ViewNeedsRebuildOnEnter(6));
+}
+
 /** @brief 验证三视图面板页高随终端尺寸变化且窄屏约束有效。 */
 TEST(TuiLayoutTest, ComputesResponsiveRowsAndModalBounds) {
     const auto wide = CalculateTuiLayout(120, 40);
@@ -899,6 +915,22 @@ TEST(CalibrationCommandPermittedTest, IsPureAndIndependentOfExternalState) {
                   /*terminal_too_small=*/false, VariableModalPage::Calibration,
                   /*has_symbol=*/true, /*policy_reason=*/""),
               baseline);
+}
+
+/** @brief F8 观测启停纯函数：四种运行态组合只有都空闲才启动。 */
+TEST(ObservationToggleActionTest, MapsRunStateToStartOrStop) {
+    EXPECT_EQ(ObservationToggleAction(/*polling_running=*/false,
+                                      /*daq_running=*/false),
+              ObservationToggleCommand::Start);
+    EXPECT_EQ(ObservationToggleAction(/*polling_running=*/true,
+                                      /*daq_running=*/false),
+              ObservationToggleCommand::Stop);
+    EXPECT_EQ(ObservationToggleAction(/*polling_running=*/false,
+                                      /*daq_running=*/true),
+              ObservationToggleCommand::Stop);
+    EXPECT_EQ(ObservationToggleAction(/*polling_running=*/true,
+                                      /*daq_running=*/true),
+              ObservationToggleCommand::Stop);
 }
 
 }  // namespace

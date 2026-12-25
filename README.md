@@ -630,12 +630,15 @@ xcp_master (--a2l <path> | -c/--config <file>) [--host <IPv4> --port <1..65535>]
   下次加载重新走 CONNECT 协商；
 - 交互命令：`list / more / info / read / watch / stop / write / find / remove /
   calmark / calunmark / callist / save / help / quit`；F2 切视图、F3 详情、
-  F4 标定、F6 采样集、F7 命令模式、F5 停止；
+  F6 在观测目录切换观测成员 / 在可标定目录登记标定对象、F8 观测启停、F7 命令模式、
+  F5 停止；表单在观测名单 / 标定名单用 Enter 打开；顶部视图标签可直接点击
+  （等效 F2），进入观测名单 / 可标定目录 / 标定名单时按需重建行，F6 登记或取消
+  登记后标定名单同步刷新；
 - 安全性：未知宽度、位域、越界地址、地址粒度不符、A2L/ECU 字节序不一致一律
   拒绝；写操作需显式确认并回读；不自动执行 Seed&Key；DAQ 数组仅限已验证的
   XCPlite 兼容 profile 与单 Entry/单 DTO 固定一维测量。
 
-详细行为、工程文件格式与限制见 [tools/xcp_master/README.md](tools/xcp_master/README.md)。
+详细行为、工程文件格式与限制见 [tools/xcp_master/README.md](tools/xcp_master/README.md)（中文说明；英文原版见 [README_en.md](tools/xcp_master/README_en.md)）。
 
 ## 8. 公开头文件
 

@@ -411,6 +411,20 @@ inline int NextViewIndex(int selected, std::size_t view_count) noexcept {
     return static_cast<int>((current + 1U) % view_count);
 }
 
+/**
+ * @brief 判断进入某个视图时是否需要重建它的行数据快照。
+ * @param view 视图索引（0 观测目录、1 观测名单、2 可标定目录、
+ *             3 标定名单、4 结果、5 日志）。
+ * @return 观测名单/可标定目录/标定名单（1/2/3）返回 true，其余返回 false。
+ * @details F2 循环切换与鼠标点击视图标签（Menu 直接改写 view_selected_）
+ *          两条路径都以本谓词为准，避免只刷新其中一条路径导致进入视图
+ *          看到旧快照。观测目录的文本由搜索应用、观测集合变化等触发点
+ *          即时刷新，结果/日志为追加式面板，都不需要「进入时重建」。
+ */
+[[nodiscard]] inline bool ViewNeedsRebuildOnEnter(int view) noexcept {
+    return view == 1 || view == 2 || view == 3;
+}
+
 /** @brief 预览模式下可通过 Tab 到达的两处焦点（范围页签已由观测名单视图承接）。 */
 enum class PreviewFocusTarget { Search, List };
 
@@ -441,6 +455,23 @@ inline CatalogFocusTarget NextCatalogFocusTarget(CatalogFocusTarget current,
     const int index = static_cast<int>(current);
     const int offset = reverse ? -1 : 1;
     return static_cast<CatalogFocusTarget>((index + offset + 2) % 2);
+}
+
+/** @brief F8 观测启停快捷键对应的动作。 */
+enum class ObservationToggleCommand { Start, Stop };
+
+/**
+ * @brief 根据当前采样运行态决定 F8 应提交的动作（纯函数）。
+ * @param polling_running POLL 轮询是否正在运行。
+ * @param daq_running DAQ 采样是否正在运行。
+ * @return 任一采样在运行 → Stop（提交 stop）；都未运行 → Start（提交 watch）。
+ * @details 与 StartWatch 的守卫一致：DAQ 运行中由 `watch` 命令自行拒绝，
+ *          `stop` 则按现有语义停止 DAQ 或轮询。
+ */
+[[nodiscard]] inline ObservationToggleCommand ObservationToggleAction(
+    bool polling_running, bool daq_running) noexcept {
+    return (polling_running || daq_running) ? ObservationToggleCommand::Stop
+                                             : ObservationToggleCommand::Start;
 }
 
 /**
