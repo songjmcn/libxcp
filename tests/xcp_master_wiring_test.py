@@ -14,6 +14,7 @@
 需要允许分配 pty；被沙箱拦截时以 77 跳过。Linux 与 macOS CI 会真正执行。
 """
 import argparse
+import faulthandler
 import json
 import os
 import re
@@ -28,6 +29,7 @@ import termios
 import fcntl
 import threading
 import time
+import traceback
 
 SKIP = 77
 ANSI = re.compile(
@@ -41,6 +43,14 @@ F2 = "\x1bOQ"
 RESULT_VIEW = 4
 OBSERVE = "xcp_slave_demo::meas_fast.input"
 CAL_SYMBOL = "xcp_slave_demo::cal.basic.real_32"
+
+
+class WiringAbort(Exception):
+    """前置检查失败时终止后续依赖检查的内部信号。
+
+    失败项已由 check() 记录并立即打印；该异常只用于跳过无法继续的步骤，
+    避免一个早期未命中的 UI 标记被后续多个 20 秒等待放大成 CTest 超时。
+    """
 
 
 def reserve_port():
@@ -68,6 +78,7 @@ class Tool:
         self.buf = bytearray()
         self.lock = threading.Lock()
         self.alive = True
+        self.last_wait_failure = ""
         import pty
         self.pid, self.master = pty.fork()
         if self.pid == 0:
@@ -149,33 +160,38 @@ class Tool:
         """先发送 F7 切到命令输入框，再输入命令并回车。"""
         self.send(F7 + command + "\r")
 
-    def wait(self, marker, timeout=20.0):
-        """等待标记出现在当前帧（而不是历史输出）中。"""
+    def _wait_until(self, what, marker, probe, timeout):
+        """轮询 probe() 直到包含 marker，并保存超时时的等待上下文。
+
+        Args:
+            what: 等待目标的名称，例如「状态栏」或「最新命令结果」。
+            marker: 期望在等待目标中出现的标记。
+            probe: 返回当前界面文本的可调用对象；可返回 None。
+            timeout: 最长等待秒数。
+        """
         end = time.time() + timeout
         while time.time() < end:
-            if marker in self.frame():
+            value = probe()
+            if value is not None and marker in value:
+                self.last_wait_failure = ""
                 return True
             time.sleep(0.1)
+        self.last_wait_failure = "等待%s超时（%.1fs）：未出现 %r" % (
+            what, timeout, marker)
         return False
+
+    def wait(self, marker, timeout=20.0):
+        """等待标记出现在当前帧（而不是历史输出）中。"""
+        return self._wait_until("当前帧", marker, self.frame, timeout)
 
     def wait_status(self, marker, timeout=20.0):
         """等待顶部状态栏出现指定状态。"""
-        end = time.time() + timeout
-        while time.time() < end:
-            if marker in self.status_line():
-                return True
-            time.sleep(0.1)
-        return False
+        return self._wait_until("状态栏", marker, self.status_line, timeout)
 
     def wait_result(self, marker, timeout=20.0):
         """等待最新一条命令结果文本出现指定标记。"""
-        end = time.time() + timeout
-        while time.time() < end:
-            line = self.last_result_line()
-            if line is not None and marker in line:
-                return True
-            time.sleep(0.1)
-        return False
+        return self._wait_until("最新命令结果", marker,
+                                self.last_result_line, timeout)
 
     def close(self):
         try:
@@ -227,17 +243,38 @@ def main():
         print("SKIP: 工具或从站可执行文件缺失")
         return SKIP
 
+    # CTest 超时会直接终止进程，来不及执行 finally 打印现场。周期性转储各
+    # Python 线程的调用栈，用于区分多个 20 秒等待累计与底层调用阻塞。
+    faulthandler.dump_traceback_later(30, repeat=True)
+
     pa, pb = reserve_port(), reserve_port()
     tmp = tempfile.mkdtemp(prefix="xcp_wiring_")
     a2l = os.path.join(tmp, "xcp_slave_demo.a2l")
     slaves = []
     tool = None
     failures = []
+    stage = "启动"
 
-    def check(name, ok):
-        print(("PASS " if ok else "FAIL ") + name)
-        if not ok:
-            failures.append(name)
+    def check(name, ok, fatal=True):
+        """打印检查结果；前置项失败时立即停止本次测试。
+
+        Args:
+            name: 检查项名称。
+            ok: 检查是否通过。
+            fatal: 失败时是否终止后续依赖检查；仅最终独立检查可设为 False。
+        """
+        print("[%s] %s %s" % (stage, "PASS" if ok else "FAIL", name),
+              flush=True)
+        if ok:
+            return
+        detail = getattr(tool, "last_wait_failure", "")
+        if detail:
+            print("  最近等待: " + detail, flush=True)
+        failures.append(name)
+        if fatal:
+            raise WiringAbort(
+                "阶段「%s」的前置检查 %s 失败，跳过后续依赖检查" %
+                (stage, name))
 
     try:
         gen = subprocess.run(
@@ -278,15 +315,18 @@ def main():
             print("SKIP: 无法分配 pty（%s）" % e)
             return SKIP
 
+        stage = "TUI 就绪"
         # 先等首帧绘制完成，避免按键在终端进入原始模式前被消费。
         base_ready = tool.wait("XCP Master", timeout=20.0)
         check("tui_ready", base_ready)
         # 命令反馈只写入「命令结果/日志」面板，默认的「观测目录」视图看不到
         # 「DAQ 已启动」「待生效端点」等文本，必须先切到结果视图。
         tool.send(F2 * RESULT_VIEW)
+        stage = "连接端点 A"
         tool.send_command("connect")
         check("connect_A", tool.wait_status("已连接 127.0.0.1:%d（TCP）" % pa))
         check("connect_A_idle", tool.wait_status("已停止"))
+        stage = "首次启动采样"
         tool.send_command("watch")
         # 先等确认模态框真正出现再按键：提示文本先写入日志，模态框稍后
         # 才经 UI 线程打开；过早发送的按键会落进命令输入框而不生效。
@@ -295,21 +335,19 @@ def main():
         check("daq_started_1", tool.wait_status("DAQ 运行中"))
         time.sleep(0.1)
 
+        stage = "B1 标定视图刷新"
         # B1 压力：命令 worker 线程上反复登记/取消标定，触发跨线程视图刷新。
         for index in range(8):
             tool.send_command("calmark %s" % CAL_SYMBOL)
             marked = tool.wait_result("已登记标定对象: ")
             check("calmark_%d" % index, marked)
-            if not marked:
-                break
             time.sleep(0.05)
             tool.send_command("calunmark %s" % CAL_SYMBOL)
             unmarked = tool.wait_result("已取消标定对象: ")
             check("calunmark_%d" % index, unmarked)
-            if not unmarked:
-                break
             time.sleep(0.05)
 
+        stage = "切换到端点 B"
         tool.send_command("disconnect")
         check("disconnect_1", tool.wait_status("未连接"))
         check("disconnect_1_idle", tool.wait_status("已停止"))
@@ -320,6 +358,7 @@ def main():
         tool.send_command("endpoint")
         check("endpoint_query_B", tool.wait_result("修改用法: endpoint"))
         check("pending_endpoint_B", tool.wait("待生效端点: 127.0.0.1:%d" % pb))
+        stage = "跨端点连接 B"
         tool.send_command("connect")
         check("connect_B", tool.wait_status(
             "已连接 127.0.0.1:%d（TCP）" % pb))
@@ -335,6 +374,7 @@ def main():
         check("daq_started_2", tool.wait_status("DAQ 运行中"))
         time.sleep(0.1)
 
+        stage = "切回端点 A"
         tool.send_command("disconnect")
         check("disconnect_2", tool.wait_status("未连接"))
         check("disconnect_2_idle", tool.wait_status("已停止"))
@@ -351,6 +391,7 @@ def main():
         # 采样端点上一次是 B；改走又改回 A 同样丢自动恢复（方案 A 的保守代价）。
         check("return_to_A_cancel", tool.wait("自动恢复已取消"))
         check("return_to_A_idle", tool.wait_status("已停止"))
+        stage = "同端点自动恢复"
         # 在 A 上手动确认采样一次，再用同一端点重连验证已批准的自动恢复体验。
         tool.send_command("watch")
         check("free_daq_prompt_3", tool.wait("危险操作确认 · 默认取消"))
@@ -365,17 +406,27 @@ def main():
             "已连接 127.0.0.1:%d（TCP）" % pa))
         check("same_endpoint_autoresume", tool.wait("自动恢复采样"))
         check("daq_autoresumed", tool.wait_status("DAQ 运行中"))
-        check("no_command_rejected", "操作正在执行" not in tool.text())
+        stage = "最终检查"
+        check("no_command_rejected", "操作正在执行" not in tool.text(),
+              fatal=False)
 
         time.sleep(0.5)
         raw = tool.raw()
         tsan = (b"ThreadSanitizer" in raw or b"data race" in raw
                 or b"WARNING: ThreadSanitizer" in raw)
-        check("no_tsan_warning", not tsan)
+        check("no_tsan_warning", not tsan, fatal=False)
+    except WiringAbort as exc:
+        print("ABORT: %s" % exc, flush=True)
+    except Exception as exc:
+        # 非预期异常也要保留界面现场，避免只剩 CTest 的超时结论。
+        failures.append("unexpected_exception")
+        print("FAIL [%s] unexpected_exception: %s: %s" %
+              (stage, type(exc).__name__, exc), flush=True)
+        traceback.print_exc()
     finally:
         if failures:
-            print("=== TRANSCRIPT TAIL ===")
-            print(tool.text()[-4000:] if tool else "(no tool)")
+            print("=== TRANSCRIPT TAIL ===", flush=True)
+            print(tool.text()[-4000:] if tool else "(no tool)", flush=True)
         if tool is not None:
             tool.close()
         for p in slaves:
@@ -385,11 +436,13 @@ def main():
                 p.wait(5)
             except subprocess.TimeoutExpired:
                 p.kill()
+        # 清理结束后才关闭周期转储，避免清理阶段卡住时失去线程栈线索。
+        faulthandler.cancel_dump_traceback_later()
 
     if failures:
-        print("FAILURES: " + ", ".join(failures))
+        print("FAILURES: " + ", ".join(failures), flush=True)
         return 1
-    print("ALL PASS")
+    print("ALL PASS", flush=True)
     return 0
 
 

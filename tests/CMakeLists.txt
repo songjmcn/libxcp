@@ -117,12 +117,19 @@ endif()
 # 用它实现 condition_variable::wait_*），导致「等待期间释放/重取互斥量」没有被建模，
 # 任何 mutex + condition_variable 的正确代码都会被误报成 double lock / data race。
 # 该配置下注入转发 shim，把 clockwait 落到已被 libtsan 拦截的 cond_timedwait 上。
-# 只影响测试可执行文件，不进库本体；详见 code-plan/TSan报错排查_GCClibtsan误报结论.md。
+# 只影响测试可执行文件与 TSan 下的 xcp_master，不进库本体；
+# 详见 code-plan/TSan报错排查_GCClibtsan误报结论.md。
 # ----------------------------------------------------------------------------
 if(LIBXCP_SANITIZER STREQUAL "thread"
    AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
    AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 12)
   target_sources(libxcp_tests PRIVATE tsan_cond_clockwait_shim.cpp)
+  if(TARGET xcp_master)
+    # B3 接线测试在 TSan 构建下直接运行 xcp_master；它自身以及静态链接的
+    # libxcp 都使用 condition_variable::wait_until，同样需要 libtsan 正确建模
+    # 等待期间释放/重取互斥量的行为，故复用同一个转发 shim。
+    target_sources(xcp_master PRIVATE tsan_cond_clockwait_shim.cpp)
+  endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # shim 自身也有语义风险（时钟基准换算错误会从"误报"退化成"永久挂起"），
     # 故只有真正编译 shim 时才把它的回归用例加进来。

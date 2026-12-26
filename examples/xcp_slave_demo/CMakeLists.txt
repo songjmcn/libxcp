@@ -57,10 +57,12 @@ if(LIBXCP_BUILD_TESTS AND LIBXCP_BUILD_TOOLS AND UNIX AND TARGET xcp_master)
   find_program(LIBXCP_WIRING_PYTHON NAMES python3 python)
   if(LIBXCP_WIRING_PYTHON)
     add_test(NAME XcpMasterWiring
-             COMMAND "${LIBXCP_WIRING_PYTHON}"
+             COMMAND "${LIBXCP_WIRING_PYTHON}" -u
                      "${PROJECT_SOURCE_DIR}/tests/xcp_master_wiring_test.py"
                      "--tool" "$<TARGET_FILE:xcp_master>"
                      "--slave" "$<TARGET_FILE:xcp_slave_demo>")
+    # -u 配合脚本内的 flush，确保超时被杀前每个 PASS/FAIL 已进入 CTest 日志；
+    # 否则 Python 管道缓冲会把「第一个失败标记」一起吞掉。
     set_tests_properties(XcpMasterWiring PROPERTIES
              SKIP_RETURN_CODE 77
              RUN_SERIAL TRUE
