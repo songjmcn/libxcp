@@ -119,6 +119,10 @@ endif()
 ```
 只加进 `libxcp_tests` 这个可执行文件：符号定义在可执行内部，静态链接时库侧（`libxcp` 里的 `CommandExecutor`）与 libstdc++ 内联产生的调用都会绑定到它；普通构建、GCC ≥ 12、Clang 均不注入。
 
+> 2026-12-25 更新：B3 把 `xcp_master` 纳入 TSan 构建与接线回归后，`tests/CMakeLists.txt`
+> 在同一条件下也向 `xcp_master` 目标加入该 shim，覆盖工具自身及其静态链接的 `libxcp`
+> 中使用的 `condition_variable::wait_until`。详见 `code-plan/CI双失败_可观测性与TSan修复_实施记录.md`。
+
 **上一轮的临时手段全部撤销**：`continue-on-error`、降级注解都不再存在，恢复「有竞争即失败」的强校验；`sanitize-thread` 与 `build-linux` 一样使用系统 GCC 11。
 
 ## 8. 验证结果（WSL2 Ubuntu 22.04，GCC 11.4）

@@ -223,12 +223,12 @@ TEST(CalibrationSelectionTest, ClampsSelectionIntoRange) {
     EXPECT_EQ(ClampCalibrationSelection(9, 4U), 3);
 }
 
-/** @brief 四视图下 F2 循环：预览→标定→结果→日志→预览。 */
-TEST(CalibrationViewNavigationTest, F2CyclesFourViews) {
+/** @brief 六视图下 F2 循环：观测目录→观测名单→可标定目录→标定名单→结果→日志→观测目录。 */
+TEST(CalibrationViewNavigationTest, F2CyclesSixViews) {
     int view = 0;
-    const std::vector<int> expected{1, 2, 3, 0};
+    const std::vector<int> expected{1, 2, 3, 4, 5, 0};
     for (const int want : expected)
-        EXPECT_EQ(view = NextViewIndex(view, 4U), want);
+        EXPECT_EQ(view = NextViewIndex(view, 6U), want);
 }
 
 }  // namespace

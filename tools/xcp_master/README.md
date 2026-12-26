@@ -1,8 +1,10 @@
-# XCP Master TUI Tool
+# XCP Master TUI 工具
 
-`xcp_master` is a standalone C++20 terminal UI tool targeting Windows, Linux, and macOS. It browses an A2L database and connects to an XCP-on-UDP or XCP-on-TCP slave. Its display panel and command input are separated; asynchronous polling/DAQ output is routed to the UI rather than printed over active input. It does not launch or depend on XCPlite `cpp_demo` and does not reuse source code from `examples/`. Full platform builds still depend on a Boost/A2L toolchain whose C++ ABI matches the compiler.
+`xcp_master` 是一个独立的 C++20 终端 UI 工具，面向 Windows、Linux 与 macOS。它浏览 A2L 数据库，并连接 XCP-on-UDP 或 XCP-on-TCP 从站（Slave）。显示面板与命令输入相互分离；异步轮询 / DAQ 输出会被路由到界面，而不会直接打印在正在输入的内容之上。它不启动也不依赖 XCPlite 的 `cpp_demo`，也不复用 `examples/` 中的源码。完整的平台构建仍依赖与编译器 C++ ABI 匹配的 Boost/A2L 工具链。
 
-## Build
+> 本文为中文说明；英文原版见 [README_en.md](README_en.md)。
+
+## 构建
 
 ```powershell
 cmake -S . -B build -DLIBXCP_BUILD_TOOLS=ON -DLIBXCP_BUILD_TESTS=ON
@@ -10,40 +12,40 @@ cmake --build build --config Release --target xcp_master
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Disable the tool with `-DLIBXCP_BUILD_TOOLS=OFF` (the default). This option is independent of `LIBXCP_BUILD_EXAMPLES` and does not enable XCPlite. When tools are enabled, CMake fetches FTXUI v7.0.3 at a pinned commit using FetchContent; it is not a submodule and is not stored in `thirdparty/`. For offline builds, set CMake's standard `FETCHCONTENT_SOURCE_DIR_FTXUI` override to a matching local checkout. The A2L bridge runtime library is copied beside the executable by the tool target. The project-owned `thirdparty/a2l-sdk` integration explicitly links Boost.Locale and uses it for A2L log timestamps; provide a Boost package built for the same compiler ABI.
+用 `-DLIBXCP_BUILD_TOOLS=OFF` 可关闭该工具（默认值）。该选项独立于 `LIBXCP_BUILD_EXAMPLES`，且不会启用 XCPlite。启用工具时，CMake 会通过 FetchContent 拉取固定在某个提交上的 FTXUI v7.0.3；它不是子模块，也不存放在 `thirdparty/` 下。离线构建时，请把 CMake 的标准变量 `FETCHCONTENT_SOURCE_DIR_FTXUI` 设为一份匹配的本地检出。工具目标会把 A2L 桥接运行时库复制到可执行文件旁边。项目自有的 `thirdparty/a2l-sdk` 集成显式链接 Boost.Locale，并用它格式化 A2L 日志时间戳；需提供用同一编译器 ABI 构建的 Boost 包。
 
-## Run
+## 运行
 
 ```text
 xcp_master (--a2l <path> | -c <file>) [--host <IPv4> --port <1..65535>] [--transport udp|tcp] [--tcp-profile asam-v1.4|asam-v1.5|auto|auto-legacy] [--packet-alignment 8|16|32] [--module <name>] [--mode poll|daq] [--interval-ms <ms>] [--preset xcplite] [--a2l-trusted-snapshot-root <dir>] [--config <file>]
 ```
 
-Either an A2L file or a project file (`-c`/`--config`) is required. Both transports may take their endpoint from command-line options or from a matching A2L declaration (`XCP_ON_TCP_IP` / `XCP_ON_UDP_IP`); see [Endpoint inference](#endpoint-inference). `--module` filters the symbol listing. The default is `--mode poll`; the poll target interval is 500 ms. `--interval-ms` is rejected in DAQ mode; DAQ timing is controlled by ECU events. The DAQ DTO layout is selected from the slave's reported capabilities; there is no `--daq-profile` option. Use `--help` for the current transport options.
+必须提供 A2L 文件或工程文件（`-c`/`--config`）之一。两种传输的端点既可以来自命令行选项，也可以来自匹配的 A2L 声明（`XCP_ON_TCP_IP` / `XCP_ON_UDP_IP`）；见[端点推断](#端点推断)。`--module` 过滤符号列表。默认 `--mode poll`，轮询目标间隔为 500 ms。DAQ 模式下不接受 `--interval-ms`，DAQ 时序由 ECU 事件控制。DAQ 的 DTO 布局根据 Slave 上报的能力选择，没有 `--daq-profile` 选项。使用 `--help` 查看当前可用的传输选项。
 
-TCP `auto` resolves the wire profile from real wire evidence: it builds a candidate list (the A2L TL version and `PACKET_ALIGNMENT` only *reorder* that list, they never decide it), then verifies each candidate on a brand-new connection with the real protocol stack (`VerifyTcpFramingCandidate`). The first `Accepted` candidate wins and the session is re-established on another fresh connection; the verification connections are always closed. Each attempt is reported as `被拒` (the peer answered with a protocol violation), `未决` (no protocol-level reply at all — typically a wrong address/port or a stopped slave) or `接受`. Exit codes: `0` resolved, `3` every candidate was rejected by the peer (fix the layout/alignment), `4` at least one candidate stayed inconclusive (check address, port, peer). `auto-legacy` explicitly opts into the older first-success attempts, which can affect the ECU session and do not establish a unique profile.
+TCP `auto` 通过真实线路证据确定线路 profile：它先按 A2L 的 TL 版本和 `PACKET_ALIGNMENT` 构造候选列表（二者只影响该列表的*顺序*，从不直接做决定），然后在全新的连接上用真实协议栈逐个验证候选（`VerifyTcpFramingCandidate`）。第一个 `Accepted` 的候选胜出，随后会话会在另一条全新连接上建立；所有验证用连接都会被关闭。每次尝试都会报告为 `被拒`（对端返回了协议违规）、`未决`（完全没有协议级应答——通常是地址/端口不对或 Slave 未启动）或 `接受`。退出码：`0` 已确定；`3` 所有候选都被对端拒绝（需检查布局/对齐）；`4` 至少一个候选仍为未决（检查地址、端口、对端）。`auto-legacy` 显式选择旧的“首个成功即使用”的尝试方式：它可能影响 ECU 会话，且不能确立唯一的 profile。
 
-For TCP the tool stages the A2L into a private snapshot before the SDK parses it (`--a2l-trusted-snapshot-root`, default `<exe dir>/tmp`) and only trusts the A2L alignment when the restricted raw-text scan and the SDK endpoint facts agree. The snapshot root and every ancestor must be writable only by the current user (plus SYSTEM/Administrators); if that cannot be proven — for example on a tree that grants `Users:(F)` — the tool prints `A2L 受控快照不可信: <reason>` and keeps the A2L alignment untrusted. In that case specify `--packet-alignment` for `asam-v1.5`. This conservative limitation does not change UDP.
+对于 TCP，工具会先把 A2L 暂存进一个私有快照，再交给 SDK 解析（`--a2l-trusted-snapshot-root`，默认 `<exe dir>/tmp`）；只有当受限的原始文本扫描结果与 SDK 的端点事实一致时，才信任 A2L 的对齐值。快照根目录及其每一级祖先目录都必须只对当前用户（外加 SYSTEM/Administrators）可写；若无法证明这一点（例如某棵树给了 `Users:(F)` 权限），工具会打印 `A2L 受控快照不可信: <reason>` 并继续把 A2L 对齐值视为不可信。此时对 `asam-v1.5` 必须显式指定 `--packet-alignment`。这项保守限制不影响 UDP。
 
-### Endpoint inference
+### 端点推断
 
-With only `--a2l <path>` the tool no longer demands `--host`/`--port`. When `--transport` is *not* given, `xcp_master` loads the A2L first, builds a sniffer plan from every declared endpoint, and tries them in order: TCP framing candidates first, then UDP. Each attempt is reported (`试连 TCP 127.0.0.1:5555 AsamV14/8bit：被拒，耗时 41 ms`), the first one that produces a legal XCP reply wins, and the session is then established on that transport. Exit codes match TCP `auto`: `0` connected, `2` there was no candidate at all (endpoint configuration is incomplete — nothing was contacted), `3` every candidate was rejected by the peer, `4` at least one attempt stayed inconclusive. The failure summary names only the transports that were actually attempted, so `TCP 候选均未得到合法响应` never implies UDP was tried.
+只给 `--a2l <path>` 时，工具不再强求 `--host`/`--port`。未给出 `--transport` 时，`xcp_master` 会先加载 A2L，基于所有已声明的端点构建嗅探计划并按顺序尝试：先试 TCP 的各分帧候选，再试 UDP。每次尝试都会报告（`试连 TCP 127.0.0.1:5555 AsamV14/8bit：被拒，耗时 41 ms`），第一个产生合法 XCP 应答的候选胜出，之后会话在该传输上建立。退出码与 TCP `auto` 一致：`0` 已连接；`2` 没有任何候选（端点配置不完整，未接触任何端点）；`3` 所有候选都被对端拒绝；`4` 至少一次尝试仍未决。失败摘要只列出实际尝试过的传输，因此 `TCP 候选均未得到合法响应` 绝不意味着尝试过 UDP。
 
-Explicit intent always wins over sniffing:
+显式意图总是优先于嗅探：
 
-| Input | Behaviour |
+| 输入 | 行为 |
 | --- | --- |
-| `--a2l x.a2l` | Sniff: try every A2L-declared endpoint (TCP before UDP), plus a command-line endpoint if one was given |
-| `--a2l x.a2l --transport tcp` | TCP only. Without `--tcp-profile` this is equivalent to `--tcp-profile auto` |
-| `--a2l x.a2l --transport tcp --tcp-profile asam-v1.4` | Use that profile, no sniffing |
-| `--a2l x.a2l --transport udp` | UDP with `--host`/`--port`; the A2L endpoint is *not* used |
-| `--a2l x.a2l --host 1.2.3.4` | Rejected before any connection: `--host 与 --port 必须成对出现（只给其中一个无法确定端点）` |
-| `-c project.json` | The file records the transport that last actually worked, so it is replayed as-is and never sniffed |
+| `--a2l x.a2l` | 嗅探：尝试 A2L 声明的所有端点（TCP 先于 UDP）；若命令行给了端点也一并尝试 |
+| `--a2l x.a2l --transport tcp` | 只用 TCP。未给 `--tcp-profile` 时等价于 `--tcp-profile auto` |
+| `--a2l x.a2l --transport tcp --tcp-profile asam-v1.4` | 使用该 profile，不做嗅探 |
+| `--a2l x.a2l --transport udp` | 用 `--host`/`--port` 走 UDP；*不使用* A2L 端点 |
+| `--a2l x.a2l --host 1.2.3.4` | 在建立任何连接前拒绝：`--host 与 --port 必须成对出现（只给其中一个无法确定端点）` |
+| `-c project.json` | 文件记录了上次实际可用的传输，因此按原样回放，从不嗅探 |
 
-Two A2L-level limitations are deliberate. Multiple `MODULE`s without `--module` make the declaration ambiguous, and `ambiguous` A2L endpoints are never used as sniff evidence (`A2L 的 IF_DATA XCP 存在歧义…`); several differing instances are treated the same way, because picking the wrong one connects to a different ECU without any error. *Differing* is judged on the same four elements the core uses for `SameWireTarget`: host, port, `PACKET_ALIGNMENT` and transport-layer version — two declarations that agree on the address but disagree on alignment or TL version are ambiguous too. A declaration whose instance count is above one but whose details are not expanded (legacy A2L) is also treated as ambiguous instead of trusting the first record. The transport kind is still never *decided* by the A2L alone — it only decides the order in which declared endpoints are tried.
+有两处 A2L 层面的限制是刻意保留的。存在多个 `MODULE` 且未指定 `--module` 时，声明会被视为有歧义；`ambiguous` 的 A2L 端点绝不会被当作嗅探证据（`A2L 的 IF_DATA XCP 存在歧义…`）；多个内容不同的实例同样如此——因为选错实例会在没有任何报错的情况下连到另一台 ECU。“不同”按核心对 `SameWireTarget` 使用的同样四要素判定：主机、端口、`PACKET_ALIGNMENT` 与传输层版本——两条声明即使地址一致，但对齐或 TL 版本不同，也属于有歧义。实例数量大于 1、但细节未展开（旧式 A2L）的声明同样按有歧义处理，而不是信任第一条记录。传输类型本身仍然绝不*仅由* A2L 决定——A2L 只决定尝试已声明端点的顺序。
 
-### Project file
+### 工程文件
 
-`-c <file>` / `--config <file>` loads a JSON project file instead of retyping the A2L path, transport, endpoint, session mode and the variable lists. The file is written by the interactive `save` command, so the normal first-run flow is: start with explicit options, register the variables you want, then `save`. The project file uses `schema_version` 1; unknown keys, wrong types, out-of-range ports, a `tcp_profile` on UDP, and a `mode` other than `poll`/`daq` are rejected with a line/column position rather than being silently ignored. Parsing is strict: no JSON comments, no trailing commas. A repeated key keeps the last value.
+`-c <file>` / `--config <file>` 加载 JSON 工程文件，免去重新输入 A2L 路径、传输、端点、会话模式与变量列表的麻烦。该文件由交互命令 `save` 写出，因此正常的首次使用流程是：先用显式选项启动，登记需要的变量，然后 `save`。工程文件使用 `schema_version` 1；未知键、类型错误、端口越界、UDP 上出现 `tcp_profile`，以及 `mode` 不是 `poll`/`daq`，都会带行列位置报错，而不是被静默忽略。解析是严格的：JSON 不允许注释，也不允许尾逗号。重复键以最后一个值为准。
 
 ```json
 {
@@ -67,82 +69,73 @@ Two A2L-level limitations are deliberate. Multiple `MODULE`s without `--module` 
 }
 ```
 
-The `connection` block records **what the session actually ran with**, not what
-the command line asked for. This matters in three places:
+`connection` 块记录的是**会话实际运行的值**，而不是命令行里要求的。这一点体现在三处：
 
-- `tcp_profile` is always the concrete layout (`asam-v1.5` / `asam-v1.4`). When
-  you started with `--tcp-profile auto`, the profile written is the candidate
-  that the wire verification accepted, never the literal `"auto"` — `auto`
-  means "not decided yet", and a saved file is by definition decided.
-- `packet_alignment_bits` is the alignment of that winning candidate, not the
-  value you typed.
-- `protocol_version` / `transport_version` come from the runtime version
-  snapshots (`GET_VERSION` / `CONNECT` evidence), not from `--protocol-version`.
-  If the running session never obtained authoritative evidence for a layer, the
-  field is written as `null` **on purpose**: `null` makes the next load go back
-  through CONNECT negotiation and re-probe, whereas writing a placeholder would
-  make the version decision run on a wrong premise.
+- `tcp_profile` 永远是具体的布局（`asam-v1.5` / `asam-v1.4`）。若用 `--tcp-profile auto` 启动，写出的是线路验证所接受的那个候选，绝不会是字面量 `"auto"` —— `auto` 表示“尚未确定”，而保存的文件按定义就是已确定的。
+- `packet_alignment_bits` 是胜出候选的对齐值，而不是你输入的数值。
+- `protocol_version` / `transport_version` 来自运行期版本快照（`GET_VERSION` / `CONNECT` 的证据），而非 `--protocol-version`。若运行中的会话从未取得某一层的权威证据，该字段会**刻意**写成 `null`：`null` 会让下次加载重新走 CONNECT 协商并重新探测，而写一个占位值会让版本判断建立在错误的前提上。
 
-For backwards compatibility, a `tcp_profile` of `auto` / `auto-legacy` combined
-with a `packet_alignment_bits` value is accepted on load: the alignment is
-dropped (it is decided by the winning candidate anyway) instead of failing the
-whole file on the profile/alignment mutual exclusion.
+为了向后兼容，加载时接受 `tcp_profile` 为 `auto` / `auto-legacy` 且同时给出 `packet_alignment_bits` 的文件：此时对齐值会被丢弃（它本来就由胜出候选决定），而不是因为 profile 与对齐值互斥就让整个文件加载失败。
 
-Precedence is command line > project file > built-in default, evaluated per field. An explicit CLI transport option (`--transport`, `--tcp-profile`, `--packet-alignment`, `--preset`) replaces the whole `connection` block, because mixing a CLI `--transport tcp` with a file `tcp_profile` could describe a combination that never connected. A CLI `--a2l` that disagrees with the file's `a2l_path` is an error, not a silent override.
+优先级为命令行 > 工程文件 > 内置默认值，逐字段判断。显式的 CLI 传输选项（`--transport`、`--tcp-profile`、`--packet-alignment`、`--preset`）会整体替换 `connection` 块，因为把 CLI 的 `--transport tcp` 与文件里的 `tcp_profile` 混在一起，可能描述出一个从未连接成功过的组合。CLI 的 `--a2l` 与文件中的 `a2l_path` 不一致时报错，而不是静默覆盖。
 
-`save [path]` refuses to run while DAQ is active (the saved endpoint must be the one the session actually uses) and refuses to overwrite an existing file; it writes to `<path>.tmp` and renames. Without an argument the default is `<exe dir>/<A2L stem>.xcp.json`. Loading a file registers `observe` symbols in the observation set and `calibrate` symbols in the calibration list, but does not start watching: symbols that no longer exist or are not admissible are reported by name and skipped, and `watch` still needs to be typed.
+`save [path]` 在 DAQ 运行期间拒绝执行（保存的端点必须是会话实际使用的那个），且拒绝覆盖已存在的文件；它先写入 `<path>.tmp` 再改名。不带参数时默认路径为 `<exe dir>/<A2L stem>.xcp.json`。加载文件会把 `observe` 符号登记进观测集合、把 `calibrate` 符号登记进标定名单，但不会开始观测：已不存在或不符合准入条件的符号会逐个报名字并跳过，`watch` 仍需手动输入。
 
-`session.config_source` is a read-only marker written by `save` as `"runtime"`. Loading accepts any string and ignores it: it exists so a human can tell a machine-written snapshot of an actually established session from a hand-edited intent file.
+`session.config_source` 是 `save` 写出的只读标记，值为 `"runtime"`。加载时接受任意字符串并忽略它：它只是让人能够区分“实际建立过会话后机器写出的快照”和“手改的意图文件”。
 
-### Reusable pieces
+### 可复用组件
 
-The three decisions above are library components, not tool-private code, so other callers can reuse them without the tool's include path:
+上述三项决策是库组件，而不是工具私有代码，其他调用方无需包含该工具的 include 路径即可复用：
 
-| Header | What it decides |
+| 头文件 | 它决定什么 |
 | --- | --- |
-| `include/libxcp/transport_selection.hpp` | Which transport/protocol profile to use, given CLI intent, A2L declarations and current connection state |
-| `include/libxcp/a2l_tcp_alignment.hpp` | Whether the A2L's own TCP endpoint declaration can be trusted as packet-alignment evidence |
-| `include/libxcp/trusted_a2l_snapshot.hpp` | Whether an A2L file can be staged into a directory that other identities cannot modify |
+| `include/libxcp/transport_selection.hpp` | 给定 CLI 意图、A2L 声明与当前连接状态时，应使用哪种传输/协议 profile |
+| `include/libxcp/a2l_tcp_alignment.hpp` | A2L 自身的 TCP 端点声明能否作为包对齐（packet alignment）的可靠证据 |
+| `include/libxcp/trusted_a2l_snapshot.hpp` | A2L 文件能否被暂存到一个其他身份无法修改的目录 |
 
-They depend only on other `include/libxcp` headers; `tests/transport_selection_standalone_test.cpp` builds against `include/` alone to keep that true.
+它们只依赖 `include/libxcp` 中的其他头文件；`tests/transport_selection_standalone_test.cpp` 仅针对 `include/` 构建，以此保持这一约束。
 
-## Interactive commands
+## 交互命令
 
-- `list [pattern]`: browse matching A2L names, 40 entries per page. This only queries the A2L database; it does not read live ECU values. The output includes fixed-event declarations.
-- `list all`: retain a complete, separately browsable snapshot of all symbols matching the optional module filter in the command-result view (not truncated to the latest 512 diagnostic lines). The next command returns that view to normal results.
-- `more`: show the next page from the last listing.
-- `info <module::name>`: show symbol metadata, fixed/default/available event lists, and conservative read/write support status.
-- `remove <module::name>`: remove a symbol from the observation set. Add or remove the selected symbol from the focused Variables list with F6.
-- `read <module::name>`: read a scalar once and convert to a physical value. For a one-dimensional MEASUREMENT array, expand it in the Variables preview and activate its read-once row; the complete vector is read in eight-element chunks and displayed inline. F3 Details never reads the ECU.
-- In poll mode, `watch` reads selected symbols immediately and then polls at the requested target interval. The variable preview keeps one latest timestamped snapshot per selected symbol; one-dimensional MEASUREMENT arrays are published as complete batches and can be expanded inline to inspect every element. Stopping preserves snapshots and marks them stopped. Actual cycle time depends on ECU response time and number/size of selected symbols; this is not a hard real-time frequency guarantee.
-- In DAQ mode, `watch` uses Slave event-driven DTOs; no polling interval is applied. F6 admits scalar `MEASUREMENT` symbols with exactly one distinct A2L `FIXED_EVENT_LIST` event and a matching A2L `EVENT_CHANNEL`; unsupported rows show an observation rejection reason before selection. When the connected slave reports XCPlite-compatible capabilities, F6 also admits fixed-length, contiguous one-dimensional `MEASUREMENT` arrays within the static single-Entry limit. For structure measurement leaves (for example, `meas_fast.input` and `meas_fast.samples`), an INSTANCE's fixed event is propagated to its nested measurement leaves in the same module/instance, not guessed from the name. `cal.*` characteristics remain excluded from DAQ. A `CHARACTERISTIC/VALUE` that is readable in POLL is not automatically eligible for DAQ. Event ID 0 is valid; DEFAULT/AVAILABLE lists are never substituted. `watch` repeats static checks and still validates runtime ECU capabilities; eligibility does not guarantee actual ECU sampling. The default layout supports only the validated, timestamp-free standard Absolute-PID layout, FREE address-extension mode, and one DAQ list. The XCPlite compatibility path is chosen from the slave's reported capabilities, never from a command-line vendor switch; it validates runtime processor/resolution/event facts and does not imply that arbitrary slaves are supported. Array samples occupy one DAQ Entry and one DTO only: `watch` checks live Entry granularity/maximum length, ODT capacity, layout and address bounds before `FREE_DAQ` confirmation. For the generated `xcp_slave_demo` A2L, `meas_fast.samples` and `meas_slow.history` each contain eight 4-byte elements; expand their preview rows to inspect each complete received array. Eligibility at F6 is static and cannot guarantee that a connected ECU will accept DAQ configuration or produce DTOs. An incompatible DTO layout is reported before any destructive DAQ configuration; the tool never guesses a vendor branch when the layout check fails.
-- Before each DAQ configuration, the tool performs local layout and capability checks. It then warns that `FREE_DAQ` clears the Slave's entire dynamic DAQ table and requires a fresh `y` confirmation. Refusal sends no destructive configuration command. Existing Slave DAQ configuration is not restored after Stop.
-- During DAQ, `read`, `write`, and `remove` are refused; stop first. Observation membership is locked while DAQ is running. After DAQ stops, manual reads and the normal confirmed write/read-back flow are available again.
-- `stop` then Enter: stop the active polling or DAQ session. Polling waits for any in-flight XCP command to return or time out.
-- `write <module::name> <physical-value>`: request a scalar CHARACTERISTIC/VALUE write. The tool displays current and target values and asks for explicit confirmation; it then writes and reads back.
-- `find [pattern]`: search A2L measurements and calibration characteristics; results appear in the unified variable-preview view. Scalar `CHARACTERISTIC/VALUE` and verified fixed-axis `CHARACTERISTIC/CURVE` points may expose write actions; other candidates show their policy reason. The command and preview search box share the active filter when the result is applied. Searching only queries A2L metadata and does not access the ECU.
-- `calmark <module::name>`: add a symbol to the calibration list. Registration only records intent; it never writes to the ECU. Admission uses the same rule as `write`, so symbols that cannot be written are refused with their reason. Pressing F4 on a Variables row registers that symbol automatically (silently when it is already registered), so the list is normally filled from the UI.
-- `calunmark <module::name>`: remove a symbol from the calibration list.
-- `callist`: show the calibration list with per-symbol write support.
-- `save [path]`: write the project file described above.
-- `help`, `quit`.
+- `list [pattern]`：浏览匹配的 A2L 名称，每页 40 条。只查询 A2L 数据库，不读取 ECU 的实时值。输出包含固定事件声明。
+- `list all`：在命令结果视图中保留一份可单独完整浏览的快照，包含符合可选模块过滤条件的所有符号（不会被截断到最近的 512 行诊断日志）。执行下一条命令后，该视图恢复为普通结果。
+- `more`：显示上一次列表的下一页。
+- `info <module::name>`：显示符号的元数据、固定/默认/可用事件列表，以及保守的读写支持状态。
+- `remove <module::name>`：把符号从观测集合中移除。在获得焦点的观测目录或观测名单中，可用 F6 添加或移除选中符号（在观测名单中 Del/Backspace 也可移除）。
+- `read <module::name>`：单次读取一个标量并换算为物理值。对于一维 MEASUREMENT 数组，可在观测目录或观测名单中展开它，然后激活其“单次读取”动作行；完整向量按每 8 个元素分块读取，并在行内显示。F3 详情从不读取 ECU。
+- 轮询模式下，`watch` 立即读取所选符号，之后按目标间隔轮询。变量预览为每个已选符号保留一份带时间戳的最新快照；一维 MEASUREMENT 数组以完整批次发布，可以展开行内检查每个元素。停止会保留快照并标记为已停止。实际周期取决于 ECU 响应时间以及所选符号的数量/大小；这不是硬实时的频率保证。
+- DAQ 模式下，`watch` 使用 Slave 事件驱动的 DTO，不套用轮询间隔。F6 接纳“恰好具有一个不同的 A2L `FIXED_EVENT_LIST` 事件，且有匹配的 A2L `EVENT_CHANNEL`”的标量 `MEASUREMENT`；不支持的变量行在被选中之前会显示观测拒绝原因。当已连接的 Slave 上报与 XCPlite 兼容的能力时，F6 还会在静态单 Entry 限制内接纳定长、连续的一维 `MEASUREMENT` 数组。对于结构体的测量叶子（例如 `meas_fast.input` 与 `meas_fast.samples`），INSTANCE 的固定事件会传播到同一模块/实例下嵌套的测量叶子，而不是按名字猜测。`cal.*` 特性仍然不参与 DAQ。一个在 POLL 下可读的 `CHARACTERISTIC/VALUE` 并不自动具备 DAQ 资格。事件 ID 0 是合法的；绝不使用 DEFAULT/AVAILABLE 事件列表来替代。`watch` 会重复静态检查，并仍会校验 ECU 的运行时能力；具备资格不保证 ECU 实际采样。默认布局只支持已验证的、不含时间戳的标准 Absolute-PID 布局、FREE 地址扩展模式和单个 DAQ 列表。XCPlite 兼容路径由 Slave 上报的能力决定，而不是命令行上的厂商开关；它会校验处理器/分辨率/事件等运行时事实，并不意味着支持任意 Slave。数组样本只占用一个 DAQ Entry 和一个 DTO：`watch` 在 `FREE_DAQ` 确认前会检查实际的 Entry 粒度/最大长度、ODT 容量、布局与地址范围。对于生成的 `xcp_slave_demo` A2L，`meas_fast.samples` 与 `meas_slow.history` 各包含 8 个 4 字节元素；展开它们的预览行即可查看每个完整接收到的数组。F6 时的资格判定是静态的，无法保证已连接的 ECU 会接受 DAQ 配置或产生 DTO。不兼容的 DTO 布局会在任何破坏性 DAQ 配置之前报出；布局检查失败时，工具绝不猜测厂商分支。
+- 每次 DAQ 配置前，工具会先做本地布局与能力检查。随后它会警告 `FREE_DAQ` 会清空 Slave 的整个动态 DAQ 表，并要求重新输入 `y` 确认。拒绝不会发出任何破坏性配置命令。Stop 后不会恢复 Slave 原有的 DAQ 配置。
+- DAQ 运行期间，`read`、`write`、`remove` 会被拒绝；请先停止。DAQ 运行期间观测成员关系被锁定。DAQ 停止后，手动读取与常规的“确认写 + 回读”流程恢复可用。
+- `stop` 后回车：停止当前的轮询或 DAQ 会话。轮询会等待任何在途的 XCP 命令返回或超时。
+- `write <module::name> <physical-value>`：请求写入一个标量 CHARACTERISTIC/VALUE。工具显示当前值与目标值并要求显式确认，然后写入并回读。
+- `find [pattern]`：搜索 A2L 的测量与标定特性；结果分别出现在观测目录（可观测候选）和可标定目录（可写候选）。标量 `CHARACTERISTIC/VALUE` 与经过验证的固定轴 `CHARACTERISTIC/CURVE` 点可能提供写操作；其他候选会显示其策略原因。应用结果时，该命令与预览区的搜索框共享当前的过滤词。搜索只查询 A2L 元数据，不访问 ECU。
+- `calmark <module::name>`：把一个符号加入标定名单。登记只记录意图，永不写 ECU。准入规则与 `write` 相同，因此不可写的符号会被拒绝并给出原因。在可标定目录按 F6 可登记或取消登记选中符号（已经处在期望状态时静默处理）；名单通常由界面填充。
+- `calunmark <module::name>`：从标定名单中移除一个符号。
+- `callist`：显示标定名单及每个符号的写支持状态。
+- `save [path]`：写出前面描述的工程文件。
+- `help`、`quit`。
 
-## UI layout and keyboard
+## 界面布局与键盘
 
-The screen has four fixed layers: a two-line status area, the main panel, a persistent command input, and a one-line context hint. The main panel has four horizontal views: **Variables** (`变量预览`), **Calibration** (`标定`), **Command results** (`命令结果`), and **Logs** (`日志`). There are no global Watch/Stop/Quit buttons; commands remain available, and F5 requests stop.
+屏幕由四个固定层次组成：两行状态区、主面板、常驻命令输入区，以及一行上下文提示。主面板有六个横向视图：**观测目录**（`观测目录`）、**观测名单**（`观测名单`）、**可标定目录**（`可标定目录`）、**标定名单**（`标定名单`）、**命令结果**（`命令结果`）和**日志**（`日志`）。没有全局的 Watch/Stop/Quit 按钮；命令始终可用，F5 请求停止，F8 切换观测采样的启停（运行中则停止，否则执行 `watch`）。
 
-The Variables view searches A2L metadata and switches between all candidates and the sampling set (`全部变量` / `仅采样`). Registered calibration objects live in their own **Calibration** view. It shows measurements and calibration characteristics. Each row is `name | value | [采][标] | type`: the name is the bare symbol name (the module is shown once in the status line as `MODULE <name>`), `采` marks a sampling-set member and `标` a writable calibration target, and the type label is abbreviated (`测量 U32 [128]`, `特性/VALUE F32`; a trailing shape is present only for non-scalars). Static rejection reasons are not inlined — press F3 for the full text. Selecting a row does not read the ECU. Enter expands/collapses the selected symbol inline; expanded arrays show every available element in the scrollable list, and an explicit read-once row is available when the symbol is not actively sampled. F3 opens metadata-only details: full symbol name, A2L category, base type, data shape, element width, and static capability reasons. Details do not show live samples or issue ECU requests. One-dimensional MEASUREMENT arrays are observed as complete snapshots in POLL; one-shot reads also update the preview snapshot. F6 toggles observation membership without starting sampling; enter command mode with F7 and run `watch` to start. F4 opens the separate calibration workflow without writing anything until explicit confirmation. Fixed-axis CURVE symbols expose single-point read/write only in the separate calibration view; unsupported axes/layouts remain read-only. Esc closes the current modal step. While a modal is open, background views and the command input cannot receive events.
+观测目录搜索 A2L 元数据，始终列出所有可观测候选（测量量与只读特性）；旧的 `全部变量` / `仅采样` 范围标签已取消——采样集合现在位于独立的**观测名单**视图。目录是一份纯概览：每行是 `name | 采 | type`，其中 `采` 标记采样集合成员，`—` 表示未选中（模块名只在状态行以 `MODULE <name>` 显示一次），类型标签使用缩写（`测量 U32`、`特性/VALUE F32`；只有非标量才带形状后缀）。该目录没有实时值列、没有行内展开、没有单次读取。选中一行不会读取 ECU。按 Enter 或 F3 打开仅含元数据的详情：完整符号名、A2L 类别、基础类型、数据形状、元素宽度以及静态能力原因。详情不显示实时样本，也不发出 ECU 请求。F6 切换观测成员关系但不会开始采样；用 F7 进入命令模式并运行 `watch`（或按 F8）即可开始。F4 仅给出提示：标定表单在标定名单中。Esc 关闭当前模态步骤。模态打开期间，后台视图与命令输入无法接收事件。
 
-The Calibration view lists exactly the registered calibration objects (`calmark` / F4) and never issues ECU writes by itself. Its rows are rebuilt on demand — when the view is entered, when a symbol is registered or removed, and when a new sample arrives while the view is visible — so the 198k-row Variables hot path is not affected. Each row shows the qualified name, A2L category, base type, data shape, and the latest sampled value; a symbol that disappeared from the A2L is still listed and marked `A2L候选已失效`, so it can be cleaned up. Keys: ↑/↓ select, Enter/F4 opens the calibration form, Del moves the symbol out of the list, F6 toggles observation membership, F3 opens read-only details, PgUp/PgDn page, F2 switches views. The same list is what `save` writes to the `calibrate` field of a project file.
+观测名单只显示加入观测集合的符号（`watch` / F6），不显示其他内容，因此浏览候选与观察实时值是两个分开的屏幕。它是唯一显示实时值、也是唯一可以展开数组的地方：每行带有当前值、采样标记、标定标记和类型。键位：↑/↓ 选择；Enter 展开/收起父行，或在标量/动作行上触发显式单次读取；F3 打开只读详情；F6/Del/Backspace 把符号从观测集合移除（DAQ 运行期间被拒绝——请先停止）；PgUp/PgDn 翻页；F2 切换视图。空名单会显示占位提示，引导回到观测目录（F6 添加）。实时样本会增量刷新名单，不会重建整张表。
 
-The UI starts in **preview mode** with focus on the Variables list. Tab/Shift+Tab cycle only among its search box, scope menu, and list; they cannot reach the command input. F2 cycles Variables, Calibration, Command results, and Logs without changing input mode. In the focused Variables list, Enter expands/collapses a symbol or activates an explicit read-once row; F3 opens read-only details, F4 opens calibration, and F6 adds/removes an observation member. F7 explicitly enters **command mode** from any view. There, ordinary characters are entered as command text, ↑/↓ browse command history, and Enter submits; after a successful submission the command box remains active. Esc leaves command mode without submitting or clearing an unfinished draft, returns to the Variables list, and F7 can reopen that draft. Plain `:`, `m`, and `c` are not operation shortcuts; the previous Ctrl/Command/Alt+A/S bindings are removed. In a modal, navigation and F7 do not reach the background; Esc closes/cancels it, and F5 cancels any pending confirmation before requesting stop. The UI requires an interactive terminal; below 80×24 it keeps command/status areas available but disables variable details and dangerous confirmations. Function keys may be intercepted by OS, terminal, or laptop Fn settings: verify F2–F7 delivery in the target terminal.
+可标定目录列出当前 A2L 搜索候选中所有可静态写入的特性（标量 `CHARACTERISTIC/VALUE` 与经过验证的固定轴 `CURVE` 点），也是纯概览：每行是 `name | 已登记 | type`，`—` 表示未登记，没有实时值列。键位：↑/↓ 选择；Enter/F3 打开仅元数据详情（从不写入）；F6 在标定名单中登记或取消登记选中符号（语义同 `calmark`/`calunmark`；不打开表单；标定名单会同步刷新）；F4 仅给出指向标定名单的提示；PgUp/PgDn 翻页；F2 切换视图。打开标定表单后，在显式确认之前绝不写入。
 
-Writes still follow the same conservative validation, pre-read, default-cancel confirmation, write, and read-back path as the `write` command. The modal confirmation shows the full symbol and current/target values (or the `FREE_DAQ` consequence/profile). Only `Y/y` confirms; `N/n` or Esc cancels, Enter is not an acceptance, F5 cancels and requests stop, and other input is swallowed. A stop/cancel processed before dispatch revokes authorization; an XCP command already in flight cannot be undone. Ordinary commands are not queued while another is running; a rejected submit keeps its text in the input for retry, while `stop` and `quit` are prioritized. Asynchronous results with an outdated search revision are discarded, preserving the newer draft and current list; valid candidate-list updates are deferred while a modal is open and applied after it closes. Result/log buffers retain at most 512 lines; `list all` uses a separate complete snapshot.
+标定名单列出已登记的标定对象（`calmark` / 可标定目录中的 F6），其自身从不发出 ECU 写入。它的行按需重建——进入视图时（用 F2 或点击标签）、符号登记或移除时（可标定目录中的 F6，或 `calmark`/`calunmark`），以及视图可见且有新样本到达时——因此不受 198k 行目录热路径影响。每行显示限定名、A2L 类别、基础类型、数据形状以及最新采样值；已从 A2L 中消失的符号仍会列出并标记 `A2L候选已失效`，以便清理。键位：↑/↓ 选择；Enter/F4 打开标定表单；Del 把符号移出名单；F6 切换观测成员关系；F3 打开只读详情；PgUp/PgDn 翻页；F2 切换视图。`save` 写入工程文件的 `calibrate` 字段的就是这份名单。
 
-## Safety and capability limits
+UI 以**预览模式**启动，焦点在观测目录列表上。Tab/Shift+Tab 只在搜索框与列表之间循环，无法到达命令输入区。F2 在观测目录、观测名单、可标定目录、标定名单、命令结果和日志之间循环切换，不改变输入模式。顶部视图标签也可以点击：点击某个标签与 F2 等效；进入观测名单、可标定目录或标定名单时，总会从当前状态重建行数据。在观测目录中，Enter 打开只读详情，F6 切换观测成员关系；在可标定目录中，Enter 打开只读详情，F6 切换标定名单登记；两个目录中 F4 都只显示引导提示。在观测名单中，Enter 展开/收起符号或激活显式单次读取行；F3 在所有变量视图中都打开只读详情。F8 全局切换观测采样的启停（运行中停止，否则执行 watch）；F5 请求停止。F7 可从任意视图显式进入**命令模式**：普通字符作为命令文本输入，↑/↓ 浏览命令历史，Enter 提交；成功提交后命令框仍保持激活。Esc 离开命令模式而不提交或清空未完成的草稿，回到之前的变量列表，F7 可重新打开该草稿。单独的 `:`、`m`、`c` 不是操作快捷键；之前的 Ctrl/Command/Alt+A/S 绑定已移除。模态打开时，导航键与 F7 都不会传到后台（F8 也会被吞掉）；Esc 关闭/取消它，F5 取消任何待处理的确认后再请求停止。该 UI 需要交互式终端；低于 80×24 时仍保留命令/状态区域，但会禁用变量详情与危险操作确认。功能键可能被操作系统、终端或笔记本 Fn 设置拦截：请在目标终端中确认 F2–F8 能被正确送达。
 
-A2L presence and the A2L `READ_WRITE` flag are metadata, not proof that a connected ECU permits access. Reads/writes are conservatively refused for unknown widths, bit fields, addresses outside the 32-bit XCP range, incompatible address granularity, or A2L/ECU byte-order disagreement. Scalar writes are limited to invertible `CHARACTERISTIC/VALUE`; fixed-axis `CHARACTERISTIC/CURVE` writes are limited to a validated single point. Both require explicit confirmation plus static A2L and runtime XCP page permission. One-dimensional MEASUREMENT arrays can be sampled as complete snapshots in POLL and read once from the expanded preview; each read is transferred in eight-element chunks while the UI displays the entire vector. Details are metadata-only and never issue an ECU request. DAQ arrays are restricted to explicitly selected XCPlite and a validated fixed contiguous one-dimensional MEASUREMENT that fits in one Entry and one DTO; generic-profile arrays and split-ODT arrays remain unsupported. An array DTO is published as a single complete snapshot only after every element converts successfully; failed samples retain the last valid snapshot marked stale. ECU-side protection can still reject writes; the tool does not invent or automatically run a Seed&Key algorithm. The local command mutex cannot prevent the ECU or another XCP master from switching pages between the final permission check and WRITE; post-write checks can detect some changes but cannot undo a write that reached a different page.
+写入仍沿用与 `write` 命令相同的保守流程：校验、预读、默认取消的确认、写入、回读。模态确认会显示完整符号以及当前值/目标值（或 `FREE_DAQ` 的后果/profile）。只有 `Y/y` 表示确认；`N/n` 或 Esc 取消，Enter 不算确认，F5 取消并请求停止，其他输入一律吞掉。在命令分发之前已处理的 stop/cancel 会撤销授权；已经发出的 XCP 命令无法撤销。普通命令在另一条命令运行期间不会排队；被拒绝的提交会把文本留在输入框中以便重试，而 `stop` 与 `quit` 享有优先权。搜索结果版本已过期的异步结果会被丢弃，从而保留较新的草稿与当前列表；有效的候选列表更新在模态打开期间会推迟，待其关闭后再生效。结果/日志缓冲区最多保留 512 行；`list all` 使用单独的完整快照。
 
-DAQ is deliberately not advertised as compatible with arbitrary XCP slaves. Unknown/unverified DTO headers, timestamp modes, missing/ambiguous event declarations, insufficient resources, or mismatched runtime facts are rejected rather than decoded speculatively. The generic profile does not use XCPlite's proprietary DTO marker, first-ODT timestamp convention, or timestamp unit mapping. Contiguous fixed one-dimensional arrays have been verified only in the explicitly selected XCPlite profile with whole-Entry/whole-DTO routing; no generic array support or cross-ODT array reconstruction is implied. Only verified fixed-axis CURVE single points are supported for calibration, not arbitrary curves, MAPs, structures, static PREDEFINED DAQ, page switching, or automatic ECU management. CAN remains outside this tool's supported scope.
+## 安全与能力边界
 
-Only connect to an ECU for which you have authorization. Use a non-critical calibration value for manual write testing and follow the ECU owner's procedure for restoring it. Automated tests do not constitute validation against every ECU; manual Slave validation is optional and was not part of the build/test suite.
+A2L 中存在该符号以及 A2L 的 `READ_WRITE` 标志都是元数据，不能证明已连接的 ECU 允许访问。对于未知宽度、位域、超出 32 位 XCP 地址范围的地址、不兼容的地址粒度，或 A2L 与 ECU 字节序不一致的情况，读写都会被保守拒绝。标量写入只支持可逆的 `CHARACTERISTIC/VALUE`；固定轴 `CHARACTERISTIC/CURVE` 的写入只支持经过验证的单个点。两者都需要显式确认，并同时满足 A2L 静态权限与运行时 XCP page 权限。一维 MEASUREMENT 数组可在 POLL 下作为完整快照采样，也可在展开的预览中单次读取；每次读取按 8 个元素分块传输，而 UI 显示整个向量。详情只含元数据，绝不发出 ECU 请求。DAQ 数组仅限于显式选择的 XCPlite 以及经过验证、能放进一个 Entry 和一个 DTO 的定长连续一维 MEASUREMENT；generic profile 下的数组与跨 ODT 拆分的数组仍不支持。数组 DTO 只有在每个元素都转换成功之后才会作为一份完整快照发布；转换失败的样本会保留上一份有效快照并标记为 stale。ECU 侧的保护仍可能拒绝写入；工具不会自行编造或自动执行 Seed&Key 算法。本地命令互斥锁无法阻止 ECU 或另一个 XCP master 在最终权限检查和 WRITE 之间切换 page；写入后的检查能发现某些变化，但无法撤销已经到达另一个 page 的写入。
+
+DAQ 有意不宣称兼容任意 XCP slave。未知/未经验证的 DTO 头、时间戳模式、缺失或有歧义的事件声明、资源不足，或运行时事实不匹配，都会被拒绝，而不是投机性地解码。generic profile 不使用 XCPlite 专有的 DTO 标记、首 ODT 时间戳约定或时间戳单位映射。定长连续一维数组只在显式选择的 XCPlite profile 下、以整 Entry / 整 DTO 路由的方式验证过；不意味着支持 generic 数组或跨 ODT 的数组重组。标定仅支持经过验证的固定轴 CURVE 单点，不支持任意曲线、MAP、结构体、静态 PREDEFINED DAQ、page 切换或自动 ECU 管理。CAN 仍不在本工具支持范围内。
+
+请只连接你有授权的 ECU。手动写入测试请使用非关键的标定值，并遵循 ECU 所有者的恢复流程。自动化测试通过不等于对所有 ECU 的验证；手动 Slave 验证是可选工作，未包含在构建/测试套件中。

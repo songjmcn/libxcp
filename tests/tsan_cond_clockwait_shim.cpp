@@ -34,7 +34,7 @@
 // ----
 // - 仅在 Linux/glibc 上生效：其它平台编译为空翻译单元。
 // - 仅由 tests/CMakeLists.txt 在 `LIBXCP_SANITIZER=thread` 且 GCC < 12 时加入
-//   libxcp_tests，不进入库本体，也不影响普通构建。
+//   libxcp_tests 与（若启用了工具）xcp_master，不进入库本体，也不影响普通构建。
 // - **已知边界**：若出现「MONOTONIC 绑定的 condvar + MONOTONIC 死线」，
 //   本 shim 会把 REALTIME 死线当成"MONOTONIC 轴上十几亿秒之后"而永久挂起
 //   （实测 REALTIME 与 MONOTONIC 相差约 17.95 亿秒，见

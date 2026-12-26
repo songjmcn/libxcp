@@ -4,12 +4,15 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "libxcp/a2l/a2l_types.hpp"
 #include "libxcp/protocol_types.hpp"
+#include "symbol_display.hpp"
 
 namespace calmcar::xcp::tools {
 
@@ -419,6 +422,118 @@ struct CalibrationPageFacts {
     if (runtime_write_access != PageAccessType::DontCare)
         return "Slave 当前 PAGE_PROPERTIES 不允许无条件 XCP 写访问";
     return {};
+}
+
+/**
+ * @brief 顶层目录的显示归类：观测变量或可标定变量。
+ * @details 两集合互斥，且并集覆盖全部 MEASUREMENT / CHARACTERISTIC 候选。
+ */
+enum class SymbolDisplayCategory : std::uint8_t {
+    Observation = 0,    ///< 观测视图：MEASUREMENT 与只读 CHARACTERISTIC。
+    Calibratable = 1,   ///< 可标定目录：静态写入资格成立的 CHARACTERISTIC。
+};
+
+/**
+ * @brief 把单个 A2L 符号归入观测视图或可标定目录。
+ * @param symbol 已解析的 A2L 符号事实。
+ * @return 可标定目录（静态写入资格成立）或观测视图（其余全部）。
+ * @details 采用静态写入判据；运行时拦截（DAQ/页）由标定表单说明，不在此放宽。
+ */
+[[nodiscard]] inline SymbolDisplayCategory ClassifySymbolForDisplay(
+    const a2l::SymbolInfo& symbol) {
+    if (symbol.kind != a2l::SymbolKind::Characteristic)
+        return SymbolDisplayCategory::Observation;
+    if (!SymbolStaticWriteUnsupportedReason(symbol).empty())
+        return SymbolDisplayCategory::Observation;
+    return SymbolDisplayCategory::Calibratable;
+}
+
+/**
+ * @brief 从可标定目录行标签反查符号名（纯函数，供 UI 锁外解析）。
+ * @param label 目录行标签，格式为 "名称 | 值 | ... "。
+ * @return 首个 " | " 之前的符号名；占位行或空标签返回 std::nullopt。
+ * @details 目录行由 FormatCatalogLabel 生成，名称与后续列以 " | " 分隔；
+ *          占位行不含分隔符。UI 动作函数在锁内复制标签后调用本函数，
+ *          避免持 output_mutex_ 跨越打开表单/详情的流程（防自死锁）。
+ */
+[[nodiscard]] inline std::optional<std::string> CatalogRowSymbolName(
+    std::string_view label) {
+    const auto sep = label.find(" | ");
+    if (sep == std::string_view::npos || sep == 0) return std::nullopt;
+    return std::string(label.substr(0, sep));
+}
+
+namespace detail {
+
+/**
+ * @brief 概览行使用的 A2L 对象类别全名（与 main.cpp 的 KindName 同口径）。
+ * @param symbol 已解析的 A2L 符号事实。
+ * @return `MEASUREMENT` / `STRUCTURE` / `CHARACTERISTIC/...` 全名。
+ * @details 仅用于把类别交给 FormatSymbolTypeLabel 做缩写，避免目录概览行
+ *          依赖 main.cpp 匿名命名空间里的函数。
+ */
+[[nodiscard]] inline std::string_view OverviewKindName(
+    const a2l::SymbolInfo& symbol) {
+    if (symbol.kind == a2l::SymbolKind::Measurement) return "MEASUREMENT";
+    if (symbol.kind == a2l::SymbolKind::Structure) return "STRUCTURE";
+    switch (symbol.characteristic_type) {
+        case a2l::CharacteristicType::Value:
+            return "CHARACTERISTIC/VALUE";
+        case a2l::CharacteristicType::Curve:
+            return "CHARACTERISTIC/CURVE";
+        case a2l::CharacteristicType::Map:
+            return "CHARACTERISTIC/MAP";
+        case a2l::CharacteristicType::ValBlk:
+            return "CHARACTERISTIC/VAL_BLK";
+        case a2l::CharacteristicType::Ascii:
+            return "CHARACTERISTIC/ASCII";
+        default:
+            return "CHARACTERISTIC";
+    }
+}
+
+}  // namespace detail
+
+/**
+ * @brief 格式化观测目录的一行概览文本（纯函数，不含实时值）。
+ * @param symbol 已解析的 A2L 符号事实。
+ * @param watched 该符号是否已在观测集合中（对应 F6 选中态）。
+ * @param compact 是否为窄终端（透传给类型短标签）。
+ * @return 形如 `名称 | 采 | 测量 U16` 的三列文本；未选中时第二列为 `—`。
+ * @details 目录页只回答「这是谁、属于哪类、有没有选中」，实时值、单位、
+ *          展开子行与旧值标记只在观测名单视图出现，因此本函数不读取
+ *          样本、转换或单位字段，样本到达也不会让目录文本变化。
+ */
+[[nodiscard]] inline std::string FormatObservationOverviewLabel(
+    const a2l::SymbolInfo& symbol, bool watched, bool compact) {
+    std::string label = symbol.name;
+    label += " | ";
+    label += watched ? "采" : "—";
+    label += " | ";
+    label += FormatSymbolTypeLabel(symbol, detail::OverviewKindName(symbol),
+                                   compact);
+    return label;
+}
+
+/**
+ * @brief 格式化可标定目录的一行概览文本（纯函数，不含实时值）。
+ * @param symbol 已解析的 A2L 符号事实。
+ * @param registered 该符号是否已在标定名单中（对应 F6 登记态）。
+ * @param compact 是否为窄终端（透传给类型短标签）。
+ * @return 形如 `名称 | 已登记 | 特性/VALUE F32` 的三列文本；未登记时
+ *         第二列为 `—`。
+ * @details 与观测目录一致，目录页不再显示值列；标定表单与读回/写回
+ *          只在标定名单视图进行。
+ */
+[[nodiscard]] inline std::string FormatCalibrationOverviewLabel(
+    const a2l::SymbolInfo& symbol, bool registered, bool compact) {
+    std::string label = symbol.name;
+    label += " | ";
+    label += registered ? "已登记" : "—";
+    label += " | ";
+    label += FormatSymbolTypeLabel(symbol, detail::OverviewKindName(symbol),
+                                   compact);
+    return label;
 }
 
 }  // namespace calmcar::xcp::tools

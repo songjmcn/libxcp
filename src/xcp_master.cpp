@@ -700,6 +700,14 @@ void XcpMaster::Disconnect() {
 
 bool XcpMaster::IsConnected() const { return m_session_.IsConnected(); }
 
+bool XcpMaster::IsTransportClosed() const {
+    return m_executor_ && m_executor_->IsTransportClosed();
+}
+
+std::string XcpMaster::TransportCloseReason() const {
+    return m_executor_ ? m_executor_->TransportCloseReason() : std::string{};
+}
+
 Bytes XcpMaster::ReadMemoryBytes(Address address, AddressExtension extension,
                                  ByteCount byte_count) {
     return m_memory_access_->ReadBytes(address, extension, byte_count);

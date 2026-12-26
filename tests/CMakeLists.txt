@@ -117,12 +117,19 @@ endif()
 # 用它实现 condition_variable::wait_*），导致「等待期间释放/重取互斥量」没有被建模，
 # 任何 mutex + condition_variable 的正确代码都会被误报成 double lock / data race。
 # 该配置下注入转发 shim，把 clockwait 落到已被 libtsan 拦截的 cond_timedwait 上。
-# 只影响测试可执行文件，不进库本体；详见 code-plan/TSan报错排查_GCClibtsan误报结论.md。
+# 只影响测试可执行文件与 TSan 下的 xcp_master，不进库本体；
+# 详见 code-plan/TSan报错排查_GCClibtsan误报结论.md。
 # ----------------------------------------------------------------------------
 if(LIBXCP_SANITIZER STREQUAL "thread"
    AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
    AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 12)
   target_sources(libxcp_tests PRIVATE tsan_cond_clockwait_shim.cpp)
+  if(TARGET xcp_master)
+    # B3 接线测试在 TSan 构建下直接运行 xcp_master；它自身以及静态链接的
+    # libxcp 都使用 condition_variable::wait_until，同样需要 libtsan 正确建模
+    # 等待期间释放/重取互斥量的行为，故复用同一个转发 shim。
+    target_sources(xcp_master PRIVATE tsan_cond_clockwait_shim.cpp)
+  endif()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # shim 自身也有语义风险（时钟基准换算错误会从"误报"退化成"永久挂起"），
     # 故只有真正编译 shim 时才把它的回归用例加进来。
@@ -410,6 +417,11 @@ if(LIBXCP_BUILD_TOOLS)
   add_test(NAME XcpMasterToolTransportInference
            COMMAND ${CMAKE_COMMAND} "-DXCP_MASTER=$<TARGET_FILE:xcp_master>"
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/xcp_master_transport_inference_test.cmake")
+  # 连接生命周期命令的帮助文案（变更 2.1）：--help 必须列出
+  # connect/disconnect/reconnect/endpoint 及「仅未连接时可改」约束。
+  add_test(NAME XcpMasterToolConnectionCli
+           COMMAND ${CMAKE_COMMAND} "-DXCP_MASTER=$<TARGET_FILE:xcp_master>"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/xcp_master_connection_cli_test.cmake")
   add_test(NAME XcpMasterToolRejectsMissingArgs COMMAND xcp_master)
   set_tests_properties(XcpMasterToolRejectsMissingArgs PROPERTIES WILL_FAIL TRUE)
   add_test(NAME XcpMasterToolRejectsPollingIntervalInDaq
@@ -439,7 +451,9 @@ if(LIBXCP_BUILD_TOOLS)
           # 标定视图行文本、空名单提示与四视图导航用例。
           xcp_master_calibration_view_test.cpp
           # T1/T9：双路嗅探计划顺序、跳过规则与"首胜即停"契约用例。
-          xcp_master_transport_sniff_test.cpp)
+          xcp_master_transport_sniff_test.cpp
+          # 连接生命周期纯逻辑：endpoint 解析、状态栏文案、健康判定状态机。
+          xcp_master_connection_policy_test.cpp)
   target_compile_features(XcpMasterSymbolPolicyTest PRIVATE cxx_std_20)
   target_include_directories(XcpMasterSymbolPolicyTest PRIVATE
           ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include
@@ -454,6 +468,28 @@ if(LIBXCP_BUILD_TOOLS)
     target_compile_options(XcpMasterSymbolPolicyTest PRIVATE /utf-8)
   endif()
   gtest_discover_tests(XcpMasterSymbolPolicyTest DISCOVERY_TIMEOUT 60)
+
+  # --------------------------------------------------------------------------
+  # 连接生命周期控制器（变更 2.1/2.2）：状态机 + 真实 TCP 回环 +
+  # 断链查询接口专项测试。复用测试设施 TcpTestSlave/UdpTestSlave。
+  # --------------------------------------------------------------------------
+  add_executable(XcpMasterConnectionTest
+          xcp_master_connection_controller_test.cpp
+          xcp_master_transport_close_query_test.cpp
+          tcp_test_slave.cpp
+          udp_test_slave.cpp)
+  target_compile_features(XcpMasterConnectionTest PRIVATE cxx_std_20)
+  target_include_directories(XcpMasterConnectionTest PRIVATE
+          ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include
+          ${CMAKE_CURRENT_SOURCE_DIR}
+          ${PROJECT_SOURCE_DIR}/include/vendor/nlohmann_json)
+  target_link_libraries(XcpMasterConnectionTest PRIVATE
+          libxcp::libxcp libxcp::a2lbridge libxcp_measurement_adapter
+          GTest::gtest libxcp_test_main Threads::Threads)
+  if(MSVC)
+    target_compile_options(XcpMasterConnectionTest PRIVATE /utf-8)
+  endif()
+  gtest_discover_tests(XcpMasterConnectionTest DISCOVERY_TIMEOUT 60)
 
   # --------------------------------------------------------------------------
   # 预览行索引与增量刷新（P1）：纯头文件逻辑，只依赖标准库与 GTest，

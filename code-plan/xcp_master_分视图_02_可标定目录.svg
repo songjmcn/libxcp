@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="920" viewBox="0 0 1440 920"><title>02 / 可标定目录视图：仅可写 CHARACTERISTIC</title>
+<g font-family="SFMono-Regular, Menlo, Consolas, monospace">
+<rect x="0" y="0" width="1440" height="920" rx="5" fill="#0b1220" stroke="none"/>
+<text x="36" y="44" fill="#f3f7fc" font-size="26">02 / 可标定目录视图：仅可写 CHARACTERISTIC</text>
+<text x="36" y="76" fill="#93a5ba" font-size="15">设计效果图 · 非运行截图 · 示例值及写入资格均为虚构</text>
+<rect x="24" y="100" width="1392" height="776" rx="5" fill="#111c2d" stroke="#33475f"/>
+<text x="44" y="132" fill="#6ee7df" font-size="19">XCP Master   UDP 127.0.0.1:5555   |   POLL 目标 500ms   |   已连接 · 采样已停止</text>
+<text x="44" y="164" fill="#b9cadb" font-size="18">A2L demo.a2l   |   MODULE demo   |   观测 5 · 可标定 3   |   采样集合 2</text>
+<rect x="36" y="182" width="1368" height="36" rx="5" fill="#1e3048" stroke="none"/>
+<text x="48" y="207" fill="#93a5ba" font-size="18">观测变量</text>
+<text x="210" y="207" fill="#6ee7df" font-size="18">[ 可标定目录 ]</text>
+<rect x="210" y="213" width="128" height="3" fill="#6ee7df"/>
+<text x="390" y="207" fill="#93a5ba" font-size="18">标定名单</text>
+<text x="550" y="207" fill="#93a5ba" font-size="18">命令结果</text>
+<text x="710" y="207" fill="#93a5ba" font-size="18">日志</text>
+<text x="48" y="246" fill="#b9cadb" font-size="18">搜索: *                          （仅列可写标定量；无范围页签）</text>
+<text x="48" y="290" fill="#93a5ba" font-size="16">登记   变量名                                当前值                 类型 / 形态</text>
+<rect x="42" y="309" width="1350" height="39" rx="5" fill="#234b60" stroke="#6ee7df"/>
+<text x="50" y="336" fill="#dce5ef" font-size="17">[已登记]   demo::idle_speed_target</text>
+<text x="640" y="336" fill="#dce5ef" font-size="17">750 rpm</text>
+<text x="880" y="336" fill="#dce5ef" font-size="17">特性 · U16 · VALUE</text>
+<text x="50" y="385" fill="#dce5ef" font-size="17">[ ]        demo::fan_on_temp</text>
+<text x="640" y="385" fill="#dce5ef" font-size="17">92.0 °C</text>
+<text x="880" y="385" fill="#dce5ef" font-size="17">特性 · F32 · VALUE</text>
+<text x="50" y="434" fill="#dce5ef" font-size="17">[ ]        demo::torque_limit_curve</text>
+<text x="640" y="434" fill="#93a5ba" font-size="17">— 未读取</text>
+<text x="880" y="434" fill="#dce5ef" font-size="17">特性 · F32 · CURVE[8] 固定轴</text>
+<rect x="48" y="480" width="1344" height="200" rx="5" fill="#17283b" stroke="none"/>
+<text x="68" y="512" fill="#6ee7df" font-size="19">当前选择：demo::idle_speed_target（已登记）</text>
+<text x="68" y="548" fill="#dce5ef" font-size="18">Enter / F4 打开标定表单并自动登记；写入成功后回读更新当前值。</text>
+<text x="68" y="584" fill="#dce5ef" font-size="17">固定轴 CURVE 支持单点写入；只读特性在「观测变量」视图，不在本目录。</text>
+<text x="68" y="620" fill="#dce5ef" font-size="17">「已登记」标记与「标定名单」视图联动：登记 / Del 移出后即时刷新。</text>
+<text x="68" y="656" fill="#f2cb75" font-size="17">F6 对标定量不可用：DAQ 周期采样按协议仅限 MEASUREMENT。</text>
+<rect x="36" y="786" width="1368" height="36" rx="5" fill="#1e3048" stroke="none"/>
+<text x="48" y="811" fill="#dce5ef" font-size="18">命令 &gt; calmark demo::fan_on_temp</text>
+<text x="48" y="852" fill="#6ee7df" font-size="16">Enter/F4 标定表单   F3 详情   F2 切换视图   F7 命令   F5 停止</text>
+<text x="36" y="904" fill="#93a5ba" font-size="16">目录口径 = 静态写入资格（read_write 标记 + VALUE/固定轴 CURVE）；运行时拦截（DAQ/页）在表单内说明原因。</text>
+</g></svg>

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -6,6 +7,7 @@
 #include "gtest/gtest.h"
 #include "libxcp/a2l/a2l_types.hpp"
 #include "tools/xcp_master/calibration_policy.hpp"
+#include "tools/xcp_master/symbol_policy.hpp"
 
 namespace {
 
@@ -18,6 +20,8 @@ using calmcar::xcp::a2l::SymbolInfo;
 using calmcar::xcp::a2l::SymbolKind;
 using calmcar::xcp::a2l::XcpPageWriteAccess;
 using calmcar::xcp::tools::CalibrationPageWriteUnsupportedReason;
+using calmcar::xcp::tools::CatalogRowSymbolName;
+using calmcar::xcp::tools::ClassifySymbolForDisplay;
 using calmcar::xcp::tools::CurvePointWriteUnsupportedReason;
 using calmcar::xcp::tools::DaqEventSource;
 using calmcar::xcp::tools::DaqEventSourceName;
@@ -26,7 +30,11 @@ using calmcar::xcp::tools::MakeElementPageRange;
 using calmcar::xcp::tools::NextElementPageStart;
 using calmcar::xcp::tools::ParseElementIndex;
 using calmcar::xcp::tools::ResolveDaqEventCandidate;
+using calmcar::xcp::tools::FormatCalibrationOverviewLabel;
+using calmcar::xcp::tools::FormatObservationOverviewLabel;
+using calmcar::xcp::a2l::AsamDataType;
 using calmcar::xcp::tools::SymbolDaqObservationUnsupportedReason;
+using calmcar::xcp::tools::SymbolDisplayCategory;
 using calmcar::xcp::tools::SymbolDetailReadUnsupportedReason;
 using calmcar::xcp::tools::SymbolReadUnsupportedReason;
 using calmcar::xcp::tools::SymbolStaticWriteUnsupportedReason;
@@ -292,6 +300,48 @@ TEST(XcpMasterSymbolPolicyTest, RejectsInconsistentA2lEvenWhenFixedIsUnique) {
         SymbolDaqObservationUnsupportedReason(symbol, channels);
     EXPECT_NE(reason.find("自相矛盾"), std::string::npos);
     EXPECT_EQ(ResolveDaqEventCandidate(symbol).source, DaqEventSource::None);
+}
+
+/// @brief 目录归类：可写标量 VALUE 进可标定目录，其余（测量量/只读/非 VALUE）
+/// 一律进观测视图，且两集合互斥。
+TEST(XcpMasterSymbolPolicyTest, ClassifiesObservationAndCalibratableSymbols) {
+    SymbolInfo measurement;
+    measurement.kind = SymbolKind::Measurement;
+    measurement.element_size_bytes = 4;
+    EXPECT_EQ(ClassifySymbolForDisplay(measurement),
+              SymbolDisplayCategory::Observation);
+
+    SymbolInfo writable;
+    writable.kind = SymbolKind::Characteristic;
+    writable.characteristic_type = CharacteristicType::Value;
+    writable.element_size_bytes = 2;
+    writable.read_write = true;
+    EXPECT_EQ(ClassifySymbolForDisplay(writable),
+              SymbolDisplayCategory::Calibratable);
+
+    SymbolInfo read_only = writable;
+    read_only.read_write = false;
+    EXPECT_EQ(ClassifySymbolForDisplay(read_only),
+              SymbolDisplayCategory::Observation);
+
+    SymbolInfo curve = writable;
+    curve.characteristic_type = CharacteristicType::Curve;
+    EXPECT_EQ(ClassifySymbolForDisplay(curve),
+              SymbolDisplayCategory::Observation);
+
+    // 静态判据不含运行时页拦截：只要静态可写就进目录。
+    EXPECT_TRUE(SymbolStaticWriteUnsupportedReason(writable).empty());
+}
+
+/** @brief 静态写入资格不成立的特性（如字长未知）不得进可标定目录。 */
+TEST(XcpMasterSymbolPolicyTest, ClassifiesUnsafeCharacteristicAsObservation) {
+    SymbolInfo unsafe;
+    unsafe.kind = SymbolKind::Characteristic;
+    unsafe.characteristic_type = CharacteristicType::Value;
+    unsafe.element_size_bytes = 0;
+    unsafe.read_write = true;
+    EXPECT_EQ(ClassifySymbolForDisplay(unsafe),
+              SymbolDisplayCategory::Observation);
 }
 
 TEST(XcpMasterSymbolPolicyTest, RejectsReadOnlyAndNonValueCharacteristics) {
@@ -650,6 +700,68 @@ TEST(XcpMasterSymbolPolicyTest, ExplainsCalibrationPageDecisionBasis) {
     // 4) 有段页事实且声明了 GET_PAGE_INFO：无需附注。
     with_cal_page.declares_get_page_info = true;
     EXPECT_TRUE(CalibrationPageNote(symbol, with_cal_page).empty());
+}
+
+/// @brief 目录行标签反查符号名：正常行取首列，占位/空/畸形行返回空。
+TEST(XcpMasterSymbolPolicyTest, CatalogRowSymbolNameParsesFirstColumn) {
+    EXPECT_EQ(CatalogRowSymbolName("EngineSpeed | 1234.5 | 标量"),
+              std::optional<std::string>{"EngineSpeed"});
+    // 名称本身含空格时仍按首个分隔符截断。
+    EXPECT_EQ(CatalogRowSymbolName("My Var | -- | 数组"),
+              std::optional<std::string>{"My Var"});
+    // 占位行（无分隔符）与空标签不可反查。
+    EXPECT_FALSE(CatalogRowSymbolName("（无可标定变量）").has_value());
+    EXPECT_FALSE(CatalogRowSymbolName("").has_value());
+    // 分隔符在首位（空名称）视为畸形行。
+    EXPECT_FALSE(CatalogRowSymbolName(" | 123").has_value());
+}
+
+/** @brief 观测目录概览行：第二列为选中标记，类型尾置，且不含实时值列。 */
+TEST(XcpMasterSymbolPolicyTest, ObservationOverviewLabelMarksSelection) {
+    SymbolInfo symbol;
+    symbol.name = "EngineSpeed";
+    symbol.kind = SymbolKind::Measurement;
+    symbol.data_type = AsamDataType::ULong;
+    symbol.element_size_bytes = 4;
+
+    const std::string watched =
+        FormatObservationOverviewLabel(symbol, /*watched=*/true, false);
+    const std::string idle =
+        FormatObservationOverviewLabel(symbol, /*watched=*/false, false);
+    EXPECT_EQ(watched, "EngineSpeed | 采 | 测量 U32");
+    EXPECT_EQ(idle, "EngineSpeed | — | 测量 U32");
+    // 只有三列（名称/选中/类型），没有样本值或单位所在的值列。
+    EXPECT_EQ(std::count(watched.begin(), watched.end(), '|'), 2);
+    EXPECT_EQ(watched.find("12.5"), std::string::npos);
+    EXPECT_EQ(watched.find(" rpm"), std::string::npos);
+    EXPECT_EQ(watched.find("--"), std::string::npos);
+    // 紧凑模式只缩短类型标签，不影响选中标记。
+    EXPECT_EQ(FormatObservationOverviewLabel(symbol, true, true),
+              "EngineSpeed | 采 | 测量 U32");
+}
+
+/** @brief 可标定目录概览行：第二列为登记态，类型尾置，且不含实时值列。 */
+TEST(XcpMasterSymbolPolicyTest, CalibrationOverviewLabelMarksRegistration) {
+    SymbolInfo symbol;
+    symbol.name = "Gain";
+    symbol.kind = SymbolKind::Characteristic;
+    symbol.characteristic_type = CharacteristicType::Value;
+    symbol.data_type = AsamDataType::Float32;
+    symbol.element_size_bytes = 4;
+
+    const std::string registered =
+        FormatCalibrationOverviewLabel(symbol, /*registered=*/true, false);
+    const std::string idle =
+        FormatCalibrationOverviewLabel(symbol, /*registered=*/false, false);
+    EXPECT_EQ(registered, "Gain | 已登记 | 特性/VALUE F32");
+    EXPECT_EQ(idle, "Gain | — | 特性/VALUE F32");
+    EXPECT_EQ(std::count(registered.begin(), registered.end(), '|'), 2);
+    EXPECT_EQ(registered.find("12.5"), std::string::npos);
+    EXPECT_EQ(registered.find("单位"), std::string::npos);
+    EXPECT_EQ(idle.find("已登记"), std::string::npos);
+    // 紧凑模式仍展示登记态与类型。
+    EXPECT_EQ(FormatCalibrationOverviewLabel(symbol, true, true),
+              "Gain | 已登记 | 特性/VALUE F32");
 }
 
 }  // namespace

@@ -16,12 +16,16 @@ using calmcar::xcp::tools::CalculateTuiLayout;
 using calmcar::xcp::tools::CalibrationCommandPermitted;
 using calmcar::xcp::tools::CalibrationFormModel;
 using calmcar::xcp::tools::CalibrationSelection;
+using calmcar::xcp::tools::CatalogFocusTarget;
 using calmcar::xcp::tools::CommandHistory;
 using calmcar::xcp::tools::ConfirmationDecision;
 using calmcar::xcp::tools::ConfirmationGate;
 using calmcar::xcp::tools::LatestObservationModel;
+using calmcar::xcp::tools::NextCatalogFocusTarget;
 using calmcar::xcp::tools::NextPreviewFocusTarget;
 using calmcar::xcp::tools::NextViewIndex;
+using calmcar::xcp::tools::ObservationToggleAction;
+using calmcar::xcp::tools::ObservationToggleCommand;
 using calmcar::xcp::tools::PanelViewport;
 using calmcar::xcp::tools::PreviewFocusTarget;
 using calmcar::xcp::tools::PreviewRowAction;
@@ -31,6 +35,7 @@ using calmcar::xcp::tools::TuiInputModeState;
 using calmcar::xcp::tools::TuiLayoutMetrics;
 using calmcar::xcp::tools::VariableModalPage;
 using calmcar::xcp::tools::VariableModalState;
+using calmcar::xcp::tools::ViewNeedsRebuildOnEnter;
 
 /** @brief 验证面板缓冲在未满时保留插入顺序。 */
 TEST(BoundedLineBufferTest, PreservesInsertionOrder) {
@@ -94,17 +99,13 @@ TEST(LatestObservationModelTest, EvictsOldestSymbolAtCapacity) {
     EXPECT_EQ(model.Lines()[1], "C=1");
 }
 
-/** @brief 预览焦点的正反向 Tab 均只在三个控件内循环。 */
-TEST(TuiInputModeStateTest, PreviewTabCyclesWithinSearchScopeAndList) {
+/** @brief 预览焦点的正反向 Tab 均只在搜索框与列表两个控件内循环。 */
+TEST(TuiInputModeStateTest, PreviewTabCyclesWithinSearchAndList) {
     EXPECT_EQ(NextPreviewFocusTarget(PreviewFocusTarget::List, false),
               PreviewFocusTarget::Search);
     EXPECT_EQ(NextPreviewFocusTarget(PreviewFocusTarget::Search, false),
-              PreviewFocusTarget::Scope);
-    EXPECT_EQ(NextPreviewFocusTarget(PreviewFocusTarget::Scope, false),
               PreviewFocusTarget::List);
     EXPECT_EQ(NextPreviewFocusTarget(PreviewFocusTarget::List, true),
-              PreviewFocusTarget::Scope);
-    EXPECT_EQ(NextPreviewFocusTarget(PreviewFocusTarget::Scope, true),
               PreviewFocusTarget::Search);
     EXPECT_EQ(NextPreviewFocusTarget(PreviewFocusTarget::Search, true),
               PreviewFocusTarget::List);
@@ -147,6 +148,35 @@ TEST(TuiInputModeStateTest, PreviewShortcutsNeedPreviewViewAndListFocus) {
     EXPECT_TRUE(mode.AllowsPreviewListAction(0, true));
     mode.EnterCommandMode();
     EXPECT_FALSE(mode.AllowsPreviewListAction(0, true));
+}
+
+/** @brief 可标定目录两控件焦点环：搜索框 <-> 列表，不跨入命令框。 */
+TEST(TuiInputModeStateTest, CatalogTabCyclesSearchAndList) {
+    EXPECT_EQ(NextCatalogFocusTarget(CatalogFocusTarget::Search, false),
+              CatalogFocusTarget::List);
+    EXPECT_EQ(NextCatalogFocusTarget(CatalogFocusTarget::List, false),
+              CatalogFocusTarget::Search);
+    EXPECT_EQ(NextCatalogFocusTarget(CatalogFocusTarget::Search, true),
+              CatalogFocusTarget::List);
+    EXPECT_EQ(NextCatalogFocusTarget(CatalogFocusTarget::List, true),
+              CatalogFocusTarget::Search);
+}
+
+/** @brief 变量列表快捷键只放行观测目录/观测名单/可标定目录/标定名单四个视图且需列表聚焦。 */
+TEST(TuiInputModeStateTest, VariableListActionCoversFourVariableViews) {
+    TuiInputModeState mode;
+    for (const int view : {0, 1, 2, 3}) {
+        EXPECT_TRUE(mode.AllowsVariableListAction(view, true));
+        EXPECT_FALSE(mode.AllowsVariableListAction(view, false));
+    }
+    EXPECT_FALSE(mode.AllowsVariableListAction(4, true));
+    EXPECT_FALSE(mode.AllowsVariableListAction(5, true));
+    EXPECT_FALSE(mode.AllowsVariableListAction(-1, true));
+    mode.EnterCommandMode();
+    EXPECT_FALSE(mode.AllowsVariableListAction(0, true));
+    EXPECT_FALSE(mode.AllowsVariableListAction(1, true));
+    EXPECT_FALSE(mode.AllowsVariableListAction(2, true));
+    EXPECT_FALSE(mode.AllowsVariableListAction(3, true));
 }
 
 /** @brief 验证历史浏览后恢复进入历史前的输入草稿。 */
@@ -564,6 +594,19 @@ TEST(ViewSelectionTest, CyclesAndHandlesEmptyViewList) {
     EXPECT_EQ(NextViewIndex(2, 0), 0);
 }
 
+/** @brief 进入名单/目录视图需要重建快照；观测目录、结果、日志不需要。 */
+TEST(ViewSelectionTest, RebuildOnEnterCoversListAndCatalogViewsOnly) {
+    EXPECT_TRUE(ViewNeedsRebuildOnEnter(1));
+    EXPECT_TRUE(ViewNeedsRebuildOnEnter(2));
+    EXPECT_TRUE(ViewNeedsRebuildOnEnter(3));
+    EXPECT_FALSE(ViewNeedsRebuildOnEnter(0));
+    EXPECT_FALSE(ViewNeedsRebuildOnEnter(4));
+    EXPECT_FALSE(ViewNeedsRebuildOnEnter(5));
+    // 越界索引不触发任何重建：谓词只做编号比较，不访问视图数组。
+    EXPECT_FALSE(ViewNeedsRebuildOnEnter(-1));
+    EXPECT_FALSE(ViewNeedsRebuildOnEnter(6));
+}
+
 /** @brief 验证三视图面板页高随终端尺寸变化且窄屏约束有效。 */
 TEST(TuiLayoutTest, ComputesResponsiveRowsAndModalBounds) {
     const auto wide = CalculateTuiLayout(120, 40);
@@ -872,6 +915,22 @@ TEST(CalibrationCommandPermittedTest, IsPureAndIndependentOfExternalState) {
                   /*terminal_too_small=*/false, VariableModalPage::Calibration,
                   /*has_symbol=*/true, /*policy_reason=*/""),
               baseline);
+}
+
+/** @brief F8 观测启停纯函数：四种运行态组合只有都空闲才启动。 */
+TEST(ObservationToggleActionTest, MapsRunStateToStartOrStop) {
+    EXPECT_EQ(ObservationToggleAction(/*polling_running=*/false,
+                                      /*daq_running=*/false),
+              ObservationToggleCommand::Start);
+    EXPECT_EQ(ObservationToggleAction(/*polling_running=*/true,
+                                      /*daq_running=*/false),
+              ObservationToggleCommand::Stop);
+    EXPECT_EQ(ObservationToggleAction(/*polling_running=*/false,
+                                      /*daq_running=*/true),
+              ObservationToggleCommand::Stop);
+    EXPECT_EQ(ObservationToggleAction(/*polling_running=*/true,
+                                      /*daq_running=*/true),
+              ObservationToggleCommand::Stop);
 }
 
 }  // namespace

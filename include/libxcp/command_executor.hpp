@@ -200,6 +200,14 @@ public:
      */
     [[nodiscard]] bool IsTransportClosed() const noexcept;
 
+    /**
+     * @brief 查询底层 Transport 被观察到关闭时记录的原因文本
+     * @return 关闭原因；尚未观察到关闭时返回空串
+     * @details 与 IsTransportClosed() 配对供上层诊断断链原因（如 TCP 对端
+     *          EOF/重置）。锁内复制原因文本，线程安全。
+     */
+    [[nodiscard]] std::string TransportCloseReason() const;
+
     // ---- 命令执行 ----
 
     /**

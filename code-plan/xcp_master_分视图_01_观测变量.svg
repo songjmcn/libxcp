@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="920" viewBox="0 0 1440 920"><title>01 / 观测变量视图：MEASUREMENT + 只读特性</title>
+<g font-family="SFMono-Regular, Menlo, Consolas, monospace">
+<rect x="0" y="0" width="1440" height="920" rx="5" fill="#0b1220" stroke="none"/>
+<text x="36" y="44" fill="#f3f7fc" font-size="26">01 / 观测变量视图：MEASUREMENT + 只读特性</text>
+<text x="36" y="76" fill="#93a5ba" font-size="15">设计效果图 · 非运行截图 · 示例值及写入资格均为虚构</text>
+<rect x="24" y="100" width="1392" height="776" rx="5" fill="#111c2d" stroke="#33475f"/>
+<text x="44" y="132" fill="#6ee7df" font-size="19">XCP Master   UDP 127.0.0.1:5555   |   POLL 目标 500ms   |   已连接 · 采样已停止</text>
+<text x="44" y="164" fill="#b9cadb" font-size="18">A2L demo.a2l   |   MODULE demo   |   观测 5 · 可标定 3   |   采样集合 2</text>
+<rect x="36" y="182" width="1368" height="36" rx="5" fill="#1e3048" stroke="none"/>
+<text x="48" y="207" fill="#6ee7df" font-size="18">[ 观测变量 ]</text>
+<rect x="48" y="213" width="112" height="3" fill="#6ee7df"/>
+<text x="210" y="207" fill="#93a5ba" font-size="18">可标定目录</text>
+<text x="390" y="207" fill="#93a5ba" font-size="18">标定名单</text>
+<text x="550" y="207" fill="#93a5ba" font-size="18">命令结果</text>
+<text x="710" y="207" fill="#93a5ba" font-size="18">日志</text>
+<text x="48" y="246" fill="#b9cadb" font-size="18">搜索: *                          范围: [ 全部变量 ] / 仅采样</text>
+<text x="48" y="290" fill="#93a5ba" font-size="16">展开  集合   变量名                                当前值                 类型 / 形态</text>
+<rect x="42" y="309" width="1350" height="39" rx="5" fill="#234b60" stroke="#6ee7df"/>
+<text x="50" y="336" fill="#dce5ef" font-size="17">▸    [采]   demo::engine_speed</text>
+<text x="640" y="336" fill="#dce5ef" font-size="17">1850 rpm</text>
+<text x="880" y="336" fill="#dce5ef" font-size="17">测量 · U16 · 标量</text>
+<text x="50" y="385" fill="#dce5ef" font-size="17">▸    [采]   demo::coolant_temp</text>
+<text x="640" y="385" fill="#dce5ef" font-size="17">87.5 °C</text>
+<text x="880" y="385" fill="#dce5ef" font-size="17">测量 · F32 · 标量</text>
+<text x="50" y="434" fill="#dce5ef" font-size="17">▸    [ ]    demo::loop_histogram</text>
+<text x="640" y="434" fill="#93a5ba" font-size="17">— 未读取</text>
+<text x="880" y="434" fill="#dce5ef" font-size="17">测量 · U32 · 数组[128]</text>
+<text x="50" y="483" fill="#dce5ef" font-size="17">▸    [ ]    demo::cal_version</text>
+<text x="640" y="483" fill="#93a5ba" font-size="17">— 未读取</text>
+<text x="880" y="483" fill="#f2cb75" font-size="17">特性 · U8 · 只读</text>
+<text x="50" y="532" fill="#dce5ef" font-size="17">▸    [ ]    demo::adc_raw_block</text>
+<text x="640" y="532" fill="#93a5ba" font-size="17">— 未读取</text>
+<text x="880" y="532" fill="#dce5ef" font-size="17">测量 · U16 · 数组[64]</text>
+<rect x="48" y="568" width="1344" height="180" rx="5" fill="#17283b" stroke="none"/>
+<text x="68" y="600" fill="#6ee7df" font-size="19">当前选择：demo::engine_speed</text>
+<text x="68" y="636" fill="#dce5ef" font-size="18">Enter 原位展开 / 单次读取；F6 切换观测成员（仅 MEASUREMENT）；F3 只读详情。</text>
+<text x="68" y="672" fill="#dce5ef" font-size="17">只读特性（如 cal_version）也在本视图：仅支持单次读取，F6 / F4 会说明拒绝原因。</text>
+<text x="68" y="712" fill="#f2cb75" font-size="17">观测变量 = MEASUREMENT + 只读 CHARACTERISTIC；可写标定量请 F2 切到「可标定目录」。</text>
+<rect x="36" y="786" width="1368" height="36" rx="5" fill="#1e3048" stroke="none"/>
+<text x="48" y="811" fill="#dce5ef" font-size="18">命令 &gt; watch</text>
+<text x="48" y="852" fill="#6ee7df" font-size="16">Enter 展开/读取   F6 观测   F4 标定   F3 详情   F2 切换视图   F7 命令   F5 停止</text>
+<text x="36" y="904" fill="#93a5ba" font-size="16">五视图页签：观测变量 / 可标定目录 / 标定名单 / 命令结果 / 日志；「标定名单」为已登记工作清单，行为不变。</text>
+</g></svg>
