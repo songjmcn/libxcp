@@ -1,0 +1,19 @@
+stateDiagram-v2
+    [*] --> NeedHeader
+    NeedHeader --> NeedPayload: 集齐 4 B Header 且 LEN 合法
+    NeedPayload --> NeedInterFramePadding: V1.5 且需读 Tail
+    NeedPayload --> NeedHeader: V1.5 省略单帧 Tail / V1.4 载荷完成
+    NeedInterFramePadding --> NeedHeader: 读满预期 FILL 字节
+    NeedHeader --> Malformed: LEN=0 / 超限 / EOF 截断
+    NeedPayload --> Malformed: 载荷不足 / EOF 截断
+    NeedInterFramePadding --> Malformed: Tail 不足 / EOF 截断
+    Malformed --> [*]
+
+    note right of NeedHeader
+        TcpStreamDecoder 只由 TCP 接收线程访问；
+        Push(chunk) 支持分片与粘包，可返回 0..N 个完整帧；
+        帧视图只在下次 Push / Finish / Reset 前有效
+    end note
+    note right of Malformed
+        协议违规一旦判定即永久失败，不支持流内重同步
+    end note

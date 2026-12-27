@@ -1,0 +1,32 @@
+{
+  "theme": "base",
+  "themeVariables": {
+    "fontFamily": "\"PingFang SC\", \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif",
+    "fontSize": "16px",
+    "primaryColor": "#eaf2ff",
+    "primaryBorderColor": "#426fa8",
+    "primaryTextColor": "#152238",
+    "lineColor": "#5a6b82",
+    "textColor": "#152238",
+    "clusterBkg": "#f7f9fc",
+    "clusterBorder": "#aebed3",
+    "edgeLabelBackground": "#ffffff"
+  },
+  "flowchart": {
+    "curve": "basis",
+    "htmlLabels": true,
+    "useMaxWidth": false,
+    "padding": 12
+  },
+  "sequence": {
+    "useMaxWidth": false,
+    "wrap": true,
+    "mirrorActors": false
+  },
+  "class": {
+    "useMaxWidth": false
+  },
+  "state": {
+    "useMaxWidth": false
+  }
+}

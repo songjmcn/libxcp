@@ -296,6 +296,8 @@ target_sources(libxcp PRIVATE
         src/daq/daq_timestamp.cpp
         src/measurement/measurement_planner.cpp
         src/measurement/measurement_session.cpp
+        # 运行时画像（从站取证 → DTO 布局/能力 → 会话），A2L-free 核心组件
+        src/measurement/measurement_runtime_profile.cpp
         # 第二阶段提取：A2L 对齐证据（受限扫描 + 双源核对）。
         src/a2l_tcp_alignment.cpp
         # 第二阶段提取：CLI/A2L 传输层选择解析（§8.1 规则）。
@@ -396,10 +398,10 @@ install(DIRECTORY include/libxcp
 # A2L 桥接层（必编组件；见 code-plan/A2L_集成_a2llib选型与适配层详细设计_R4.md）
 #
 # A2L 栈随主工程无条件构建：thirdparty/a2l-sdk 作为子目录直接编入主工程树
-# （add_subdirectory），无需开关、无需先跑 build-sdk.ps1 生成"准备根"、无需
-# 指定任何路径变量。a2l-sdk 工程自身产出 uchardet 桩 → 上游 a2l(static)
-# → liba2l(SHARED) → libxcp_a2lbridge(static)，其 ALIAS 目标
-# liba2l::liba2l / libxcp::a2lbridge 在主树直接可见，tests/examples 直接消费。
+# （add_subdirectory），无需开关、无需指定任何路径变量。a2l-sdk 工程自身产出
+# uchardet 桩 → 上游 a2l(static) → a2lbridge/adapter(OBJECT) → 唯一动态库
+# libxcp_a2l（ALIAS libxcp::a2l，桥接+适配+上游 a2l/Boost 整体吞入），
+# tests/examples 直接消费 libxcp::a2l。旧 liba2l DTO 中间层已删除。
 #
 # Boost 因此成为硬依赖（configure 期解析）：优先用用户显式传入的
 # -DBoost_DIR=<...>/cmake/Boost-<ver>；未传入时按 C:\boost、BOOST_ROOT 环境变量
@@ -407,7 +409,7 @@ install(DIRECTORY include/libxcp
 # Linux/macOS 走系统 Boost 或用户 -DBoost_DIR，Windows 本机约定
 # C:\boost\lib\cmake\Boost-*。
 #
-# build-sdk.ps1 保留为独立 SDK 开发入口（预构建产物场景），不再是主树前置步骤。
+# build-sdk.ps1 独立 SDK 入口已删除，a2l-sdk 只作为主树必编子目录。
 # ----------------------------------------------------------------------------
 
 # --- Boost 自动发现 ---------------------------------------------------------
@@ -455,12 +457,12 @@ unset(_libxcp_boost_search_hints)
 
 # --- a2l-sdk 子工程（真实 target，非 IMPORTED） ------------------------------
 # a2l-sdk 内部按 target 设置 C++23（上游 a2llib 要求），主工程保持 C++20；
-# liba2l 为 SHARED 边界，标准差异不影响 ABI。a2lbridge 本身即 C++20。
+# a2lbridge/adapter 在目标级覆盖为 C++20，由 libxcp_a2l 统一导出。
 add_subdirectory(thirdparty/a2l-sdk)
 
 # --- 测量适配器 --------------------------------------------------------------
-# 已并入 A2L 模块：目标 libxcp_measurement_adapter 由 thirdparty/a2l-sdk/adapter
-# 定义，并依赖核心 libxcp，故由 SDK 父工程以 if(TARGET libxcp) 守卫。
+# 适配层（OBJECT）由 thirdparty/a2l-sdk/adapter 定义，并入唯一动态库
+# libxcp_a2l（ALIAS libxcp::a2l）；SDK 父工程以 if(TARGET libxcp) 守卫。
 
 # ----------------------------------------------------------------------------
 # 构建开关（先于子目录声明；判定与 add_subdirectory 分离，见下方各段）
@@ -532,7 +534,7 @@ endif()
 # 默认 OFF——不改变既有构建。LIBXCP_BUILD_EXAMPLES=ON 时前置依赖
 # LIBXCP_BUILD_XCPLITE_SLAVE 自动置 ON（见上方子项目段的跟随判定），无需
 # 手工同开两门；xcplite 库与上游示例源均来自该子项目段。
-# A2L 桥接层（libxcp::a2lbridge）现为必编组件，不再作为本门的检查项。
+# A2L 桥接层（libxcp::a2l）现为必编组件，不再作为本门的检查项。
 # 计划：code-plan/XCPlite_cpp_demo_示例对手端计划.md（v2.1）。
 # ----------------------------------------------------------------------------
 if(LIBXCP_BUILD_EXAMPLES)

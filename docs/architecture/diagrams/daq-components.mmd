@@ -1,0 +1,21 @@
+flowchart LR
+    frame["DTO 字节帧"]:::input --> envelopeDecoder["DtoEnvelopeDecoder::Decode"]:::core
+    layout["DtoFrameLayout<br/>识别字段 / CTR / 时间戳 / 字节序"]:::config --> envelopeDecoder
+    envelopeDecoder --> envelope["DtoEnvelope<br/>identity + payload view"]:::core
+
+    envelope --> counter["DTO 计数器连续性<br/>counter_gaps / counter_lost"]:::metric
+    envelope --> timestamp["DaqTimestampConverter<br/>按会话时间戳单位换算"]:::core
+    timestamp --> sampleTs["MeasurementFrame 时间戳"]:::output
+
+    envelope --> route["按 daq_list / odt 路由<br/>MeasurementRoute"]:::core
+    route --> payloadDecoder["DecodePayload(payload, specs)"]:::core
+    payloadDecoder --> slices["DecodedSlice[]<br/>raw bytes / valid"]:::core
+    slices --> physical["IMeasurementDatabase::ToPhysical<br/>A2L 转换由适配器提供"]:::adapter
+    physical --> sample["MeasurementFrame / MeasurementSample"]:::output
+
+    classDef input fill:#fff7e6,stroke:#b7791f,color:#5c3b00
+    classDef core fill:#eef4ff,stroke:#3b6fb6,color:#172033
+    classDef config fill:#f3f4f6,stroke:#4b5563,color:#1f2937
+    classDef metric fill:#f4ecff,stroke:#6b46c1,color:#2d1a4d
+    classDef adapter fill:#e8f7ef,stroke:#2f855a,color:#173d2b
+    classDef output fill:#e8f7ef,stroke:#2f855a,color:#173d2b

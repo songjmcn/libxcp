@@ -19,6 +19,8 @@
 #include "libxcp/a2l/if_data_xcp.hpp"
 #include "libxcp/a2l/ia2l_database.hpp"
 
+#include "libxcp/a2l/a2l_export.h"
+
 namespace calmcar::xcp::a2l {
 
 /**
@@ -86,7 +88,7 @@ struct RuntimeXcpParams {
  *   - 快照发布后 Database()/XcpInfo() 可并发只读；
  *   - 析构会等待异步解析结束（SDK 契约：回调返回前不得销毁对象）。
  */
-class A2lBridge {
+class LIBXCP_A2L_API A2lBridge {
 public:
     /**
      * @brief 同步加载 A2L 文件

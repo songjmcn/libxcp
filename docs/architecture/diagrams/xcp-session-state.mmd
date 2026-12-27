@@ -1,0 +1,30 @@
+stateDiagram-v2
+    state "Disconnected 未连接" as Disconnected
+    state "Connecting 等待 CONNECT 响应" as Connecting
+    state "Connected 已连接" as Connected
+    state "Disconnecting 等待 DISCONNECT 响应" as Disconnecting
+    state "Recovering SYNCH 恢复中" as Recovering
+    state "Failed 需要重新连接" as Failed
+
+    [*] --> Disconnected
+    Disconnected --> Connecting: BeginConnecting()
+    Connecting --> Connected: EstablishConnection() 接受 CONNECT 参数
+    Connected --> Disconnecting: BeginDisconnecting()
+    Disconnecting --> Disconnected: CompleteDisconnection()
+    Connected --> Recovering: 命令超时 / 启动 SYNCH 恢复
+    Recovering --> Connected: CompleteRecovery()
+
+    Connecting --> Failed: Fail(reason)
+    Connected --> Failed: Fail(reason)
+    Recovering --> Failed: Fail(reason)
+    Failed --> Disconnected: Reset()
+
+    note right of Failed
+        Fail() 清空 CONNECT 参数、pending 命令、
+        DAQ 运行态 / 代际和 PAG 缓存；
+        Failed 下不能发送业务命令，必须先 Reset()
+    end note
+    note right of Connected
+        会话级版本快照、字节序、地址粒度等
+        只在当前会话内有效，断连后清空
+    end note

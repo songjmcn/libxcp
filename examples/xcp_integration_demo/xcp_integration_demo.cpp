@@ -39,7 +39,8 @@
 #endif
 
 #include <a2l/a2l_measurement_database.hpp>
-#include <a2l/measurement_runtime_profile.hpp>
+#include <a2l/event_bound_measurement_database.hpp>
+#include <libxcp/measurement/measurement_runtime_profile.hpp>
 #include "demo_process.hpp"
 
 #ifndef CPP_DEMO_EXECUTABLE
@@ -71,7 +72,7 @@ struct Options {
     std::uint8_t event_unit = 0;
     bool event_unit_set = false;
     std::map<std::string, std::uint64_t> symbol_events;
-    std::vector<A2lEventMetadata> event_metadata;
+    std::vector<DaqEventExpectation> event_metadata;
     IdentificationFieldType id_type = IdentificationFieldType::RelativeWord;
     bool id_type_set = false;
     std::size_t id_header_bytes = 0;
@@ -189,11 +190,11 @@ void DeriveEventsFromA2l(const a2l::A2lBridge& bridge, Options& o) {
     for (const auto& event : xcp_info->event_channels) {
         const bool declared = std::any_of(
             o.event_metadata.begin(), o.event_metadata.end(),
-            [&event](const A2lEventMetadata& meta) {
+            [&event](const DaqEventExpectation& meta) {
                 return meta.channel == event.channel_number;
             });
         if (declared) continue;
-        o.event_metadata.push_back(A2lEventMetadata{
+        o.event_metadata.push_back(DaqEventExpectation{
             event.name, event.short_name, event.channel_number,
             event.time_cycle, event.time_unit, event.type,
             event.max_daq_list});
@@ -319,7 +320,7 @@ Options ParseOptions(int argc, char** argv) {
             }
             const auto channel = static_cast<std::uint16_t>(parts[0]);
             o.event_metadata.push_back(
-                A2lEventMetadata{"event_" + std::to_string(channel),
+                DaqEventExpectation{"event_" + std::to_string(channel),
                                  "event_" + std::to_string(channel), channel,
                                  static_cast<std::uint8_t>(parts[1]),
                                  static_cast<std::uint8_t>(parts[2])});
@@ -457,7 +458,7 @@ Options ParseOptions(int argc, char** argv) {
     }
     if (o.event_channel_set && o.event_cycle_set) {
         o.event_metadata.push_back(
-            A2lEventMetadata{"event_" + std::to_string(o.event_channel),
+            DaqEventExpectation{"event_" + std::to_string(o.event_channel),
                              "event_" + std::to_string(o.event_channel),
                              o.event_channel, o.event_cycle, o.event_unit});
     }

@@ -1,0 +1,38 @@
+flowchart TB
+    subgraph planPhase["规划阶段"]
+        names["变量名列表"]:::input
+        db["IMeasurementDatabase<br/>地址 / 事件通道 / 转换"]:::core
+        planner["MeasurementPlanner::Build<br/>按事件通道分组并分配 ODT"]:::core
+        plan["MeasurementPlan<br/>DaqListSpec[] + MeasurementRoute[]"]:::core
+        names --> planner
+        db --> planner
+        planner --> plan
+    end
+
+    subgraph runPhase["运行阶段"]
+        session["MeasurementSession<br/>IEventListener / 非拥有 master 引用"]:::core
+        master["XcpMaster<br/>DAQ 配置与传输"]:::core
+        queue[("有界队列<br/>最多 256 帧")]:::buffer
+        worker["MeasurementSession 解码 worker<br/>唯一解码上下文"]:::core
+        callback["MeasurementCallback<br/>在 worker 线程调用"]:::output
+        plan --> session
+        session -->|"Prepare：ConfigureDaqListsDynamic"| master
+        session --> queue
+        master -.->|"OnDto(IEventListener)"| session
+        queue --> worker
+        worker --> callback
+        worker --> db
+    end
+
+    caller["应用 / xcp_master"]:::input
+    slave["XCP 从站"]:::external
+    caller --> session
+    caller --> master
+    master ---|TCP / UDP| slave
+    callback --> caller
+
+    classDef input fill:#fff7e6,stroke:#b7791f,color:#5c3b00
+    classDef core fill:#eef4ff,stroke:#3b6fb6,color:#172033
+    classDef buffer fill:#f4ecff,stroke:#6b46c1,color:#2d1a4d
+    classDef output fill:#e8f7ef,stroke:#2f855a,color:#173d2b
+    classDef external fill:#f3f4f6,stroke:#4b5563,color:#1f2937

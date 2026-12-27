@@ -28,7 +28,8 @@
 #include <gtest/gtest.h>
 
 #include "a2l/a2l_measurement_database.hpp"
-#include "a2l/measurement_runtime_profile.hpp"
+#include "a2l/event_bound_measurement_database.hpp"
+#include "libxcp/measurement/measurement_runtime_profile.hpp"
 #include "libxcp/a2l/a2l_bridge.hpp"
 #include "libxcp/command_executor.hpp"
 #include "libxcp/daq/dto_envelope_decoder.hpp"
@@ -1838,11 +1839,11 @@ TEST(XcpSlaveDemoIntegrationTest, GeneratedA2lFeedsLiveMeasurementSession) {
     }
     A2lMeasurementDatabase adapter(*database);
     EventBoundMeasurementDatabase bound(adapter, std::move(bindings));
-    std::vector<A2lEventMetadata> event_metadata;
+    std::vector<DaqEventExpectation> event_metadata;
     const auto* xcp_info = loaded.Value()->XcpInfo();
     ASSERT_NE(xcp_info, nullptr);
     for (const auto& event : xcp_info->event_channels) {
-        event_metadata.push_back(A2lEventMetadata{
+        event_metadata.push_back(DaqEventExpectation{
             event.name, event.short_name, event.channel_number,
             event.time_cycle, event.time_unit, event.type, event.max_daq_list});
     }
@@ -1972,9 +1973,9 @@ TEST(XcpSlaveDemoIntegrationTest, GeneratedA2lFeedsLiveContiguousArrayDaq) {
         EXPECT_EQ(found.Value().element_count, xcp_slave_demo::kSampleCount);
         EXPECT_EQ(found.Value().element_size_bytes, sizeof(std::uint32_t));
     }
-    std::vector<A2lEventMetadata> event_metadata;
+    std::vector<DaqEventExpectation> event_metadata;
     for (const auto& event : xcp_info->event_channels) {
-        event_metadata.push_back(A2lEventMetadata{
+        event_metadata.push_back(DaqEventExpectation{
             event.name, event.short_name, event.channel_number,
             event.time_cycle, event.time_unit, event.type, event.max_daq_list});
     }

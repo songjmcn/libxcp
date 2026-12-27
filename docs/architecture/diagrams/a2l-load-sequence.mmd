@@ -1,0 +1,19 @@
+sequenceDiagram
+    autonumber
+    participant C as 调用方
+    participant B as A2lBridge
+    participant P as 上游 a2l（静态并入 libxcp_a2l）
+    participant D as IA2lDatabase
+
+    Note over B,P: 解析与冻结全部在 libxcp_a2l 进程内完成，<br/>无跨 DLL C ABI 中间层
+    C->>B: Load(path, LoadOptions) / LoadAsync(path, options, ready)
+    B->>P: 解析 A2L 并收集警告
+    P-->>B: 原始模型 / 警告
+    B->>B: 构建冻结数据库、XCP 信息、布局 / 转换视图
+    B-->>C: Result（错误或警告）
+    Note over B: 发布前 Database() / XcpInfo() 为 null；<br/>发布后并发只读，异步析构需等待加载完成
+
+    C->>B: Database() / XcpInfo() / CreateDaqLayout*()
+    B-->>C: const IA2lDatabase* / const IfDataXcpInfo* / 布局
+    C->>D: Find / Search / ToPhysical / ByteSizeOf
+    D-->>C: Result（带错误模型的返回值）

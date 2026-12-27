@@ -1,0 +1,50 @@
+flowchart TB
+    subgraph ui["UI 线程（FTXUI 主循环）"]
+        screen["ScreenInteractive 事件循环"]:::ui
+        view["六个视图 + 模态框"]:::ui
+        model["TuiModel / 视图状态<br/>只在 UI 线程读写"]:::ui
+        screen --- view
+        view --> model
+    end
+
+    subgraph shared["共享会话对象（由 ConnectionController 拥有）"]
+        stack["XcpMaster + MeasurementSession<br/>控制面由命令 worker 串行调用<br/>数据面由传输线程 / 测量 worker 回调"]:::core
+    end
+
+    subgraph cmd["命令 worker 线程（串行控制面）"]
+        queue[("command_queue_<br/>mutex + condition_variable")]:::queue
+        loop["CommandLoop<br/>一次只执行一条命令"]:::core
+        ctrl["ConnectionController<br/>Connect / Disconnect / SetEndpoint"]:::core
+        queue --> loop
+        loop --> ctrl
+        ctrl -->|"创建 / 控制"| stack
+    end
+
+    subgraph net["传输接收线程（每个 Transport 一个）"]
+        transport["TcpTransport / UdpTransport<br/>OnPacketReceived / 关闭通知"]:::net
+    end
+
+    subgraph measure["采样后台"]
+        dtoQueue[("DTO 有界队列")]:::queue --> decoder["MeasurementSession 解码 worker"]:::core
+        frameOutput["frame_output_thread_<br/>批量输出采样帧"]:::core
+    end
+
+    subgraph aux["辅助线程"]
+        health["连接健康监控线程<br/>200 ms 关闭检查 + 1 s GET_STATUS"]:::core
+        watch["watch_thread_<br/>周期轮询变量"]:::core
+    end
+
+    view -->|"按键 → 入队 / notify"| queue
+    loop -->|"结果：screen_->Post 闭包"| screen
+    ctrl -.->|"连接后启动 / join"| health
+    health -->|"仅提交内部命令"| queue
+    watch -->|"screen_->Post 闭包"| screen
+    transport -.->|"回调：响应 / 事件 / DTO"| stack
+    stack -.->|"OnDto 入队"| dtoQueue
+    decoder --> frameOutput
+    frameOutput -->|"Post 闭包 / Custom 事件"| screen
+
+    classDef ui fill:#fff7e6,stroke:#b7791f,color:#5c3b00
+    classDef core fill:#eef4ff,stroke:#3b6fb6,color:#172033
+    classDef queue fill:#f4ecff,stroke:#6b46c1,color:#2d1a4d
+    classDef net fill:#e8f7ef,stroke:#2f855a,color:#173d2b

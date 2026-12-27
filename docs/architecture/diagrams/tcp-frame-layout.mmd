@@ -1,0 +1,21 @@
+flowchart TB
+    subgraph v15["TcpWireProfile::AsamV15 — ASAM TL V1.5"]
+        direction LR
+        h15["Header 4 B<br/>LEN u16le：XCP Packet 字节数<br/>CTR u16le"] --> p15["XCP Packet<br/>LEN 字节"] --> t15["Tail 0..3 B<br/>PACKET_ALIGNMENT FILL"] --> next15["下一帧 Header"]
+    end
+
+    subgraph v14["TcpWireProfile::AsamV14 — 兼容 Profile"]
+        direction LR
+        h14["Header 4 B<br/>LEN u16le / CTR u16le"] --> p14["XCP Packet<br/>LEN 字节"]
+    end
+
+    note["共同约束：LEN 只计 XCP Packet，不含 Header / Tail；LEN=0 非法；<br/>V1.5 单帧可省略 Tail，连续消息间按 PACKET_ALIGNMENT 补齐；<br/>V1.4 不读取 LEN 之外的 Tail，忽略对齐时不得静默开始发送 Tail"]
+    t15 -.-> note
+    p14 -.-> note
+
+    classDef header fill:#eaf2ff,stroke:#426fa8,color:#152238
+    classDef payload fill:#e8f7ef,stroke:#2f855a,color:#173d2b
+    classDef tail fill:#fff7e6,stroke:#b7791f,color:#5c3b00
+    class h15,h14 header
+    class p15,p14 payload
+    class t15 tail

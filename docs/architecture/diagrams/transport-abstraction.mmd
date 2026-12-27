@@ -1,0 +1,38 @@
+classDiagram
+    direction LR
+
+    class IXcpTransport {
+        <<interface>>
+        +Open(listener)
+        +Close()
+        +Send(packet)
+        +IsOpen() bool
+    }
+    class IPacketListener {
+        <<interface>>
+        +OnPacketReceived(packet)
+        +OnTransportClosed(reason)
+        +OnTransportWarning(warning)
+    }
+    class CommandExecutor {
+        <<core caller>>
+    }
+    class TcpTransport {
+        <<TCP stream>>
+    }
+    class UdpTransport {
+        <<UDP datagram>>
+    }
+    class TcpTransportConfig
+    class UdpTransportConfig
+    class TcpStreamDecoder {
+        <<stream reassembly>>
+    }
+
+    IXcpTransport <|.. TcpTransport
+    IXcpTransport <|.. UdpTransport
+    IPacketListener <|.. CommandExecutor
+    CommandExecutor o-- IXcpTransport : 非拥有、注入
+    TcpTransport --> TcpTransportConfig
+    UdpTransport --> UdpTransportConfig
+    TcpTransport o-- TcpStreamDecoder : 仅接收线程访问

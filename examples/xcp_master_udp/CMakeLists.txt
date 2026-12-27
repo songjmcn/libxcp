@@ -10,7 +10,7 @@
 #                     零修改第三方文件。自备目标的原因：根门固定
 #                     XCPLITE_BUILD_EXAMPLES=OFF（打开会构建全部上游示例，
 #                     Windows 不一定全可编），这里只取本示例需要的一个。
-#   xcp_master_udp —— 示例本体：链接 libxcp::libxcp + libxcp::a2lbridge。
+#   xcp_master_udp —— 示例本体：链接 libxcp::libxcp + libxcp::a2l。
 # =============================================================================
 
 set(CPP_DEMO_SRC_DIR "${PROJECT_SOURCE_DIR}/thirdparty/XCPlite/examples/cpp_demo/src")
@@ -33,7 +33,7 @@ add_executable(xcp_master_udp
 target_compile_features(xcp_master_udp PRIVATE cxx_std_20)
 target_link_libraries(xcp_master_udp PRIVATE
         libxcp::libxcp
-        libxcp::a2lbridge)
+        libxcp::a2l)
 libxcp_configure_program_logging(xcp_master_udp)
 # 示例定位 cpp_demo 可执行文件：经 CMake 注入，禁止硬编码
 # （沿用 tests/CMakeLists.txt:84-96 XCPLITE_SLAVE_EXECUTABLE 先例）
@@ -46,10 +46,6 @@ if(MSVC)
 endif()
 
 # 运行期寻址：把 liba2l.dll 复制到可执行文件目录（沿用 tests/CMakeLists.txt:146-148）
-add_custom_command(TARGET xcp_master_udp POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>"
-                "$<TARGET_FILE_DIR:xcp_master_udp>")
 
 # ctest 冒烟（C4 批准口径）：非 gtest 裸可执行 + 退出码；
 # RUN_SERIAL 降低端口冲突概率；5555 被占 → 示例预检 exit 2 → 计 FAIL 暴露环境问题。
@@ -58,3 +54,9 @@ add_test(NAME ExampleXcpMasterUdp
 set_tests_properties(ExampleXcpMasterUdp PROPERTIES
         RUN_SERIAL TRUE
         TIMEOUT 180)
+
+# 运行期寻址：唯一 A2L 动态库 libxcp_a2l 复制到可执行文件同目录（Windows 无 RPATH）
+add_custom_command(TARGET xcp_master_udp POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:libxcp::a2l>"
+                "$<TARGET_FILE_DIR:xcp_master_udp>")

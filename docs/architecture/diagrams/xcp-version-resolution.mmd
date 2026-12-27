@@ -1,0 +1,13 @@
+flowchart LR
+    connect["CONNECT 上报<br/>协议 / 传输主版本"] --> resolver["VersionResolver::Resolve"]
+    probe["GET_VERSION 探测结果<br/>CommandExecutor"] --> resolver
+    policy["VersionPolicy"] --> resolver
+    a2l["可信 A2L 版本声明<br/>可选静态证据"] --> resolver
+
+    resolver --> protocol["ProtocolVersionSnapshot<br/>协议层版本与能力"]
+    resolver --> transport["TransportVersionSnapshot<br/>传输层版本"]
+    resolver --> conflicts["冲突与证据记录"]
+
+    protocol --> master["XcpMaster 会话态快照"]
+    transport --> master
+    conflicts --> master

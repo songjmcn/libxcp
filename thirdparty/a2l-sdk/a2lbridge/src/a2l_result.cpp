@@ -40,8 +40,6 @@ const char* ToString(ErrorCode code) noexcept {
             return "ParseFailed";
         case ErrorCode::IoError:
             return "IoError";
-        case ErrorCode::AbiMismatch:
-            return "AbiMismatch";
         case ErrorCode::Internal:
             return "Internal";
     }

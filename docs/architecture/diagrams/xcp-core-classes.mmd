@@ -1,0 +1,70 @@
+classDiagram
+    direction LR
+
+    class XcpMaster {
+        <<facade>>
+    }
+    class Session {
+        <<session state>>
+    }
+    class CommandExecutor {
+        <<serialized command execution>>
+    }
+    class CommandCodec {
+        <<requests>>
+    }
+    class ResponseParser {
+        <<responses>>
+    }
+    class MemoryAccess {
+        <<memory & calibration>>
+    }
+    class VersionResolver {
+        <<version adjudication>>
+    }
+    class IXcpTransport {
+        <<interface>>
+        +Open(listener)
+        +Close()
+        +Send(packet)
+        +IsOpen() bool
+    }
+    class IPacketListener {
+        <<interface>>
+        +OnPacketReceived(packet)
+        +OnTransportClosed(reason)
+        +OnTransportWarning(warning)
+    }
+    class IEventListener {
+        <<interface>>
+        +OnEvent(event)
+        +OnService(service)
+        +OnDto(dto)
+    }
+    class MeasurementSession {
+        <<IEventListener>>
+    }
+    class IMeasurementDatabase {
+        <<interface>>
+    }
+
+    XcpMaster *-- Session
+    XcpMaster *-- CommandExecutor
+    XcpMaster *-- MemoryAccess
+    XcpMaster o-- IXcpTransport : 拥有 Transport
+    XcpMaster o-- IEventListener : options.event_listener
+    XcpMaster ..> VersionResolver : 版本证据裁决
+    XcpMaster ..> MeasurementSession : 门面配置 DAQ
+
+    CommandExecutor o-- Session
+    CommandExecutor o-- IXcpTransport
+    CommandExecutor --> CommandCodec
+    CommandExecutor --> ResponseParser
+    CommandExecutor ..|> IPacketListener
+
+    MemoryAccess --> CommandExecutor
+    MemoryAccess ..> Session : 读取会话参数
+
+    MeasurementSession ..|> IEventListener
+    MeasurementSession o-- IMeasurementDatabase
+    MeasurementSession ..> XcpMaster : Bind 后调用

@@ -93,6 +93,9 @@ jobs:
       #   ctest 90 s —— 兜底杀掉整个进程（含看门狗没覆盖到的卡死）；
       #   步骤 45 min —— 即使有二十多个用例各拖 90 s 也能跑完并产出失败清单。
       # 上一轮因为步骤只有 20 min，整轮被截断，注解里只剩“步骤超时”，看不到用例名。
+      # ctest 前先把控制台代码页切到 UTF-8（65001）：CMake execute_process 在非 65001
+      # 代码页（936/1252 均复现）下会把 xcp_master 的 UTF-8 中文 stderr 二次编码，
+      # 导致 3 项中文诊断断言误红（详见 code-plan 实施记录 §8.4）。
       - name: Test
         working-directory: build
         shell: pwsh
@@ -101,6 +104,7 @@ jobs:
           # 用例级看门狗（tests/test_main.cpp）：单用例超过该秒数即打印用例名并中止。
           LIBXCP_TEST_WATCHDOG_SECONDS: 60
         run: >
+          chcp 65001 | Out-Null;
           ctest --output-on-failure --timeout 90
           -E "XcpMasterRenderBenchTest|a2l_ui_perf_gen|a2l_perf_gen|ParseLargeFileUnderBudget"
 

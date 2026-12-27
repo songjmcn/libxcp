@@ -25,7 +25,7 @@
 #include <vector>
 
 #include "a2l/a2l_measurement_database.hpp"
-#include "a2l/measurement_runtime_profile.hpp"
+#include "a2l/event_bound_measurement_database.hpp"
 #include "libxcp/a2l/a2l_bridge.hpp"
 #include "libxcp/transport_selection.hpp"
 #include "libxcp/xcp_master.hpp"

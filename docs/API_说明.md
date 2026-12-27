@@ -9,7 +9,7 @@
 | Target | 用途 |
 |---|---|
 | `libxcp::libxcp` | XCP 主站核心、TCP/UDP transport、内存访问和 measurement 核心 |
-| `libxcp::a2lbridge` | A2L 加载、符号查询及 raw/物理值换算 |
+| `libxcp::a2l`（`libxcp_a2l`） | A2L 唯一动态库：加载、符号查询、raw/物理值换算、测量适配（同时含桥接层与适配层接口） |
 | `libxcp_measurement_adapter` | 将 A2L 数据库适配为 measurement 子系统所用接口 |
 
 在同一 CMake 工程中集成时，可按实际用到的功能链接对应 targets；例如只用 XCP 主站和 A2L 查询时链接核心与 A2L bridge：
@@ -17,7 +17,7 @@
 ```cmake
 target_link_libraries(my_app PRIVATE
     libxcp::libxcp
-    libxcp::a2lbridge
+    libxcp::a2l
 )
 ```
 
@@ -171,7 +171,7 @@ auto matches = database->Search("Powertrain::Engine*", 100);
 
 ## 6. Measurement 高层 API
 
-头文件：`<libxcp/measurement/measurement_session.hpp>` 和 `<libxcp/measurement/measurement_database.hpp>`。A2L 适配器当前通过 `libxcp_measurement_adapter` target 的构建期 include 路径暴露，仓库内可用 `#include <a2l/a2l_measurement_database.hpp>`；该适配器 target 当前并未定义独立安装规则。链接 `libxcp_measurement_adapter`。
+头文件：`<libxcp/measurement/measurement_session.hpp>` 和 `<libxcp/measurement/measurement_database.hpp>`。A2L 适配器头由 `libxcp::a2l` target 的构建期 include 路径暴露，仓库内可用 `#include <a2l/a2l_measurement_database.hpp>`；`libxcp_a2l` 当前未定义独立安装规则。链接 `libxcp::a2l`。
 
 典型顺序为：先创建数据库适配器，再创建 `MeasurementSession`，创建 master 时把 `&session` 设置到 `XcpMasterOptions::event_listener`，CONNECT 后 `session.Bind(master)`，随后 `Add`、`Prepare`、`Start`。回调在 measurement worker 线程执行，非 transport 接收线程；停止时调用 `Stop()`。适配器和 A2L bridge/database 必须活得比 measurement session 久。
 

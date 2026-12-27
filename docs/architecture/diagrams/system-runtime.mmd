@@ -1,0 +1,83 @@
+flowchart TB
+    classDef boundary fill:#fff7e6,stroke:#b7791f,color:#5c3b00
+    classDef core fill:#eef4ff,stroke:#3b6fb6,color:#172033
+    classDef adapter fill:#e8f7ef,stroke:#2f855a,color:#173d2b
+    classDef transport fill:#f4ecff,stroke:#6b46c1,color:#2d1a4d
+    classDef external fill:#f3f4f6,stroke:#4b5563,color:#1f2937
+
+    subgraph callers["调用方"]
+        app["应用代码"]:::boundary
+        tool["xcp_master TUI<br/>组合 A2L / 连接 / 观测 / 标定"]:::boundary
+        examples["examples<br/>示例与从站"]:::boundary
+    end
+
+    subgraph library["libxcp（核心不依赖 A2L）"]
+        facade["XcpMaster<br/>公共门面"]:::core
+        exec["CommandExecutor + Session<br/>命令串行化 / 会话状态"]:::core
+        codec["CommandCodec / ResponseParser<br/>XCP 编解码"]:::core
+        memory["MemoryAccess<br/>UPLOAD / DOWNLOAD / 标定读写"]:::core
+        version["VersionResolver<br/>PL / TL 版本裁决"]:::core
+        daq["DAQ 解码器<br/>DTO 信封 / 净荷 / 时间戳"]:::core
+        measure["MeasurementSession + MeasurementPlanner<br/>变量规划与采样"]:::core
+        measureDb["IMeasurementDatabase<br/>A2L 无关的窄接口"]:::core
+        profile["MeasurementRuntimeProfile<br/>运行时取证（A2L-free）"]:::core
+        transportAbi["IXcpTransport<br/>字节传输抽象"]:::transport
+    end
+
+    subgraph adapters["A2L 接入（libxcp_a2l 单动态库）"]
+        a2lDb["A2lMeasurementDatabase"]:::adapter
+        eventdb["EventBoundMeasurementDatabase<br/>事件绑定装饰器"]:::adapter
+        bridge["A2lBridge / IA2lDatabase / IDaqLayout"]:::adapter
+        upstream["上游 a2l 解析库 + Boost<br/>C++23 静态 PRIVATE 吞入"]:::adapter
+    end
+
+    subgraph transports["传输实现"]
+        tcp["TcpTransport<br/>字节流 / 帧重组 / 协商"]:::transport
+        udp["UdpTransport<br/>数据报 / 帧编解码"]:::transport
+    end
+
+    subgraph platform["平台隔离层（src/detail）"]
+        sock["detail/socket<br/>POSIX / Winsock 适配"]:::external
+        fs["detail/fs<br/>POSIX / Win32 适配"]:::external
+    end
+
+    slave["XCP 从站 / 对端"]:::external
+    a2lfile[("A2L 文件")]:::external
+
+    app --> facade
+    tool --> facade
+    tool --> bridge
+    tool --> a2lDb
+    tool --> eventdb
+    tool --> profile
+    tool --> fs
+    examples --> facade
+    examples --> a2lDb
+
+    facade --> exec
+    facade --> memory
+    facade --> version
+    facade --> daq
+    facade --> measure
+    exec --> codec
+    exec --> transportAbi
+    memory --> exec
+    version --> exec
+    measure --> measureDb
+    measure --> facade
+    measure --> daq
+    profile -.->|Apply 到| measure
+
+    a2lDb -.->|实现| measureDb
+    a2lDb --> bridge
+    eventdb -.->|实现| measureDb
+    eventdb -->|包装| a2lDb
+    bridge --> upstream
+    a2lfile --> upstream
+
+    transportAbi -.->|由组合根注入| tcp
+    transportAbi -.->|由组合根注入| udp
+    tcp --> sock
+    udp --> sock
+    tcp ---|TCP 字节流| slave
+    udp ---|UDP 数据报| slave

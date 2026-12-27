@@ -20,6 +20,8 @@
 
 #include "libxcp/a2l/a2l_result.hpp"
 
+#include "libxcp/a2l/a2l_export.h"
+
 namespace calmcar::xcp::a2l {
 
 /// @brief 原始字节序列（拥有语义）
@@ -263,7 +265,7 @@ struct SymbolInfo {
  * @return 成功时返回元素地址；乘法溢出、加法溢出或未对齐时返回结构化错误
  *         （AddressOverflow），调用方据此不得向 ECU 发包。
  */
-[[nodiscard]] Result<std::uint64_t> ComputeElementAddress(
+[[nodiscard]] LIBXCP_A2L_API Result<std::uint64_t> ComputeElementAddress(
     const SymbolInfo& symbol, std::uint64_t element_index,
     AddressGranularity ag) noexcept;
 
@@ -276,7 +278,7 @@ struct SymbolInfo {
  * @param symbol 符号快照
  * @return 总元素数，或结构化错误
  */
-[[nodiscard]] Result<std::uint64_t> CountElements(
+[[nodiscard]] LIBXCP_A2L_API Result<std::uint64_t> CountElements(
     const SymbolInfo& symbol) noexcept;
 
 // ---------------------------------------------------------------------------

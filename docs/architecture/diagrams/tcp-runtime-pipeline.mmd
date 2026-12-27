@@ -1,0 +1,12 @@
+flowchart LR
+    caller["上层 CommandExecutor / XcpMaster"] -->|"Send(xcp_packet)"| tx["TcpTransport 发送侧<br/>按 Profile 添加 Header / FILL / CTR"]
+    tx --> socket["TCP socket"]
+    socket --> rx["TcpTransport 接收线程<br/>可读等待 + recv"]
+    rx --> decoder["TcpStreamDecoder::Push(chunk)<br/>分片 / 粘包 → 完整 EthernetFrameView"]
+    decoder -->|"完整帧"| checks["按 Profile 取 XCP Packet<br/>校验 LEN / 对齐 / CTR"]
+    checks --> callback["IPacketListener::OnPacketReceived<br/>BytesView 只在回调期间有效"]
+    callback --> caller
+    decoder -->|"malformed / EOF"| fail["OnTransportWarning / OnTransportClosed"]
+    fail --> caller
+    cfg["TcpTransportConfig<br/>wire_profile / packet_alignment<br/>超时 / 最大帧与包"] -.-> tx
+    cfg -.-> decoder

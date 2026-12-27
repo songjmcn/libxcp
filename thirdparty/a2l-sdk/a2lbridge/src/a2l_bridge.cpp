@@ -1,13 +1,14 @@
 // =============================================================================
 // a2l_bridge.cpp —— 桥接层门面（§4.5 / B-16/B-19/B-20）
 //
-// 职责：SDK 生命周期（CreateDoc/Release + ABI 校验）、同步/异步装载编排、
+// 职责：装载器生命周期（new/delete）、同步/异步装载编排、
 // 快照发布（B-20）、运行时参数比对（B-16）。异常绝不越出本层。
 // =============================================================================
 
 #include <atomic>
 #include <exception>
 #include <functional>
+#include <new>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -15,7 +16,8 @@
 #include <vector>
 
 #include "a2l_database_impl.hpp"
-#include "a2l_dto_map.hpp"
+#include "a2l_loader.hpp"
+#include "a2l_mapping.hpp"
 #include "structure_layout.hpp"
 #include "libxcp/a2l/a2l_bridge.hpp"
 
@@ -41,19 +43,17 @@ constexpr int kProgressPublishingCap = 99;
  * @brief 门面私有实现（Pimpl；持有 SDK 文档与已发布快照）
  */
 struct A2lBridge::Impl {
-    /// @brief 释放 SDK 文档对象（对称 Release，禁止跨 DLL delete）
+    /// @brief 释放装载器对象（与持有侧同库 delete）
     ~Impl() {
-        if (doc != nullptr) {
-            doc->Release();
-        }
+        delete doc;
+        doc = nullptr;
     }
 
-    /// @brief 创建 SDK 文档并做 ABI 运行时校验（R5）
+    /// @brief 创建装载器实例（原 liba2l.dll 工厂；无 ABI 版本税）
     bool Create(std::string* error_out) {
-        doc = liba2l::CreateDoc(liba2l::kLibA2lAbiVersion);
+        doc = new (std::nothrow) A2lLoader();
         if (doc == nullptr) {
-            *error_out = "liba2l ABI 版本不匹配或工厂失败（期望 " +
-                         std::to_string(liba2l::kLibA2lAbiVersion) + "）";
+            *error_out = "A2L 装载器创建失败（内存分配失败）";
             return false;
         }
         return true;
@@ -64,17 +64,17 @@ struct A2lBridge::Impl {
      * @return 成功返回 true；失败填充 last_error 且保持未发布状态
      */
     bool PublishSnapshot(bool require_if_data) {
-        std::vector<liba2l::SymbolDto> symbols;
-        const liba2l::ErrorCode rc = doc->ListSymbols(&symbols);
-        if (rc != liba2l::ErrorCode::kOk) {
+        std::vector<SymbolSnapshot> symbols;
+        const ErrorCode rc = doc->ListSymbols(&symbols);
+        if (rc != ErrorCode::Ok) {
             last_error = detail::MapSdkError(rc, Phase::Load, "枚举符号失败");
             return false;
         }
         // 批次13（B-12）：STRUCTURE/INSTANCE 元数据快照。SDK 无结构体时返回
         // 空向量，不是错误——"没有结构体"与"没采集到"必须可区分地如实反映。
-        std::vector<liba2l::StructInfoDto> structs;
-        const liba2l::ErrorCode src_rc = doc->ListStructures(&structs);
-        if (src_rc != liba2l::ErrorCode::kOk) {
+        std::vector<StructInfoSnapshot> structs;
+        const ErrorCode src_rc = doc->ListStructures(&structs);
+        if (src_rc != ErrorCode::Ok) {
             last_error = detail::MapSdkError(src_rc, Phase::Load,
                                              "枚举结构体元数据失败");
             return false;
@@ -82,37 +82,37 @@ struct A2lBridge::Impl {
         // 批次18（STRUCTLEAF 16-B）：TYPEDEF_MEASUREMENT 事实 +
         // TYPEDEF_STRUCTURE/INSTANCE 拆分 → 解析成员叶子。
         // "没有 typedef / 没有实例"返回空向量，不是错误（与 structs 同纪律）。
-        std::vector<liba2l::TypedefMeasurementDto> typedefs;
-        const liba2l::ErrorCode tm_rc = doc->ListTypedefMeasurements(&typedefs);
-        if (tm_rc != liba2l::ErrorCode::kOk) {
+        std::vector<TypedefMeasurementSnapshot> typedefs;
+        const ErrorCode tm_rc = doc->ListTypedefMeasurements(&typedefs);
+        if (tm_rc != ErrorCode::Ok) {
             last_error = detail::MapSdkError(tm_rc, Phase::Load,
                                              "枚举 TYPEDEF_MEASUREMENT 失败");
             return false;
         }
-        std::vector<liba2l::TypedefCharacteristicDto> typedef_characteristics;
-        const liba2l::ErrorCode tc_rc =
+        std::vector<TypedefCharacteristicSnapshot> typedef_characteristics;
+        const ErrorCode tc_rc =
             doc->ListTypedefCharacteristics(&typedef_characteristics);
-        if (tc_rc != liba2l::ErrorCode::kOk) {
+        if (tc_rc != ErrorCode::Ok) {
             last_error = detail::MapSdkError(
                 tc_rc, Phase::Load, "枚举 TYPEDEF_CHARACTERISTIC 失败");
             return false;
         }
-        std::vector<liba2l::MemorySegmentDto> memory_segment_dtos;
-        const liba2l::ErrorCode ms_rc =
+        std::vector<MemorySegmentSnapshot> memory_segment_dtos;
+        const ErrorCode ms_rc =
             doc->ListMemorySegments(&memory_segment_dtos);
-        if (ms_rc != liba2l::ErrorCode::kOk) {
+        if (ms_rc != ErrorCode::Ok) {
             last_error = detail::MapSdkError(ms_rc, Phase::Load,
                                              "枚举 MEMORY_SEGMENT 失败");
             return false;
         }
         std::vector<MemorySegmentInfo> memory_segments;
         memory_segments.reserve(memory_segment_dtos.size());
-        for (const liba2l::MemorySegmentDto& dto : memory_segment_dtos) {
+        for (const MemorySegmentSnapshot& dto : memory_segment_dtos) {
             memory_segments.push_back(detail::ConvertMemorySegment(dto));
         }
-        std::vector<liba2l::StructInfoDto> struct_typedefs;
-        std::vector<liba2l::StructInfoDto> instances;
-        for (const liba2l::StructInfoDto& s : structs) {
+        std::vector<StructInfoSnapshot> struct_typedefs;
+        std::vector<StructInfoSnapshot> instances;
+        for (const StructInfoSnapshot& s : structs) {
             if (s.is_instance) {
                 instances.push_back(s);
             } else {
@@ -125,7 +125,7 @@ struct A2lBridge::Impl {
         // 批次13（R3 接线）：SDK 给出了 RECORD_LAYOUT 类别的 CHARACTERISTIC
         // 才进判定器表；无类别的符号不进（"无信息"≠"不可执行"）。
         std::unordered_map<std::string, RecordLayoutInfo> record_layouts;
-        for (const liba2l::SymbolDto& dto : symbols) {
+        for (const SymbolSnapshot& dto : symbols) {
             RecordLayoutInfo info;
             if (detail::ConvertRecordLayoutInfo(dto, &info)) {
                 record_layouts.emplace(
@@ -156,7 +156,7 @@ struct A2lBridge::Impl {
         // 一份声明"必须留痕。SDK 在 include 预扫描阶段记录了这些目标。
         std::vector<std::string> skipped_includes;
         if (doc->ListSkippedIncludes(&skipped_includes) ==
-            liba2l::ErrorCode::kOk) {
+            ErrorCode::Ok) {
             for (const std::string& path : skipped_includes) {
                 LoadWarning warning;
                 warning.code = ErrorCode::NotFound;
@@ -187,7 +187,7 @@ struct A2lBridge::Impl {
         return true;
     }
 
-    liba2l::IDoc* doc = nullptr;                        ///< SDK 文档（拥有）
+    A2lLoader* doc = nullptr;                        ///< SDK 文档（拥有）
     std::unique_ptr<detail::A2lDatabaseImpl> database;  ///< 不可变快照（B-20）
     std::optional<IfDataXcpInfo> xcp_info;              ///< IF_DATA 快照
     /// @brief 加载期告警（批次15，F6；发布时一次性装配，之后只读）
@@ -212,14 +212,14 @@ Result<std::unique_ptr<A2lBridge>> A2lBridge::Load(const std::string& file_path,
     }
     std::string create_error;
     if (!impl->Create(&create_error)) {
-        return BridgeError(ErrorCode::AbiMismatch, Phase::Load, create_error);
+        return BridgeError(ErrorCode::Internal, Phase::Load, create_error);
     }
     // 批次10：B-17 active_module 与 B-18 include 越根开关必须在 Load 前生效
     impl->doc->SetActiveModule(options.active_module);
     impl->doc->AllowIncludeOutsideRoot(options.allow_include_outside_root);
-    const liba2l::ErrorCode rc =
+    const ErrorCode rc =
         impl->doc->Load(file_path, options.module_information_only);
-    if (rc != liba2l::ErrorCode::kOk) {
+    if (rc != ErrorCode::Ok) {
         // SDK 侧 noexcept：LastError() 返回内部缓冲的 const char*，拷贝即安全
         const char* sdk_text = impl->doc->LastError();
         std::string sdk_message = sdk_text != nullptr ? sdk_text : "";
@@ -234,7 +234,7 @@ Result<std::unique_ptr<A2lBridge>> A2lBridge::Load(const std::string& file_path,
         // B-18 批次12：include 类错误带出结构化链（其余错误 SDK 返回空链，
         // 故空链时保持字段为空 vector）
         std::vector<std::string> chain;
-        if (impl->doc->LastErrorChain(&chain) == liba2l::ErrorCode::kOk &&
+        if (impl->doc->LastErrorChain(&chain) == ErrorCode::Ok &&
             !chain.empty()) {
             e.include_chain = std::move(chain);
         }
@@ -260,7 +260,7 @@ Result<std::unique_ptr<A2lBridge>> A2lBridge::LoadAsync(
     }
     std::string create_error;
     if (!impl->Create(&create_error)) {
-        return BridgeError(ErrorCode::AbiMismatch, Phase::Load, create_error);
+        return BridgeError(ErrorCode::Internal, Phase::Load, create_error);
     }
 
     // 指针借用给回调线程；所有权在 move 进 bridge 后仍指向同一 Impl 对象
@@ -275,10 +275,10 @@ Result<std::unique_ptr<A2lBridge>> A2lBridge::LoadAsync(
     // 批次10：B-17/B-18 选项在受理前生效（SDK 受理时拷贝配置进线程态）
     raw->doc->SetActiveModule(options.active_module);
     raw->doc->AllowIncludeOutsideRoot(options.allow_include_outside_root);
-    const liba2l::ErrorCode start = raw->doc->LoadAsync(
+    const ErrorCode start = raw->doc->LoadAsync(
         file_path, options.module_information_only, nullptr, [raw](int code) {
             Result<void> outcome = [&]() -> Result<void> {
-                if (code != static_cast<int>(liba2l::ErrorCode::kOk)) {
+                if (code != static_cast<int>(ErrorCode::Ok)) {
                     // 批次12：与同步分支对称——message 取 SDK 文本（原先硬
                     // 编码"异步解析失败"丢失了定位信息），固定语义标记进
                     // cause； B-19 下业务仍只判 ErrorCode。
@@ -286,7 +286,7 @@ Result<std::unique_ptr<A2lBridge>> A2lBridge::LoadAsync(
                     std::string sdk_message =
                         sdk_text != nullptr ? sdk_text : "";
                     Error e = detail::MapSdkError(
-                        static_cast<liba2l::ErrorCode>(code), Phase::Load,
+                        static_cast<ErrorCode>(code), Phase::Load,
                         sdk_message.empty() ? "SDK 异步装载失败"
                                             : std::move(sdk_message));
                     e.cause = "异步解析失败（completed_cb 携带）";
@@ -298,7 +298,7 @@ Result<std::unique_ptr<A2lBridge>> A2lBridge::LoadAsync(
                     // B-18 批次12：异步分支同样带出结构化 include 链
                     std::vector<std::string> chain;
                     if (raw->doc->LastErrorChain(&chain) ==
-                            liba2l::ErrorCode::kOk &&
+                            ErrorCode::Ok &&
                         !chain.empty()) {
                         e.include_chain = std::move(chain);
                     }
@@ -313,7 +313,7 @@ Result<std::unique_ptr<A2lBridge>> A2lBridge::LoadAsync(
                 raw->user_cb(std::move(outcome));
             }
         });
-    if (start != liba2l::ErrorCode::kOk) {
+    if (start != ErrorCode::Ok) {
         raw->user_cb = nullptr;
         return Error(
             detail::MapSdkError(start, Phase::Load, "启动异步解析失败"));

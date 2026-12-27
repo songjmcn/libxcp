@@ -7,8 +7,8 @@
 #
 # 依赖：
 #   - libxcp::libxcp（核心：XcpMaster + MeasurementSession）
-#   - libxcp_measurement_adapter（A2L→核心窄接口适配器；A2L 栈为必编组件）
-#   - libxcp::a2lbridge（经适配器 PUBLIC 传播）
+#   - libxcp::a2l（A2L→核心窄接口适配器；A2L 栈为必编组件）
+#   - libxcp::a2l（经适配器 PUBLIC 传播）
 #   - cpp_demo 可执行（由同级 examples/xcp_master_udp/ 定义）；示例可用
 #     --slave 覆盖默认对手端，不依赖 tests/ 目标或源码
 #   - demo_process.cpp 复用 examples/xcp_master_udp/ 的自包含子进程封装
@@ -20,7 +20,7 @@ add_executable(measurement_demo
 target_compile_features(measurement_demo PRIVATE cxx_std_20)
 target_link_libraries(measurement_demo PRIVATE
         libxcp::libxcp
-        libxcp_measurement_adapter)
+        libxcp::a2l)
 libxcp_configure_program_logging(measurement_demo)
 # cpp_demo 可执行文件路径经 CMake 注入，禁止硬编码
 # （沿用 examples/xcp_master_udp/CMakeLists.txt:37-41 先例）
@@ -40,10 +40,6 @@ if(MSVC)
 endif()
 
 # 运行期寻址：把 liba2l.dll 复制到可执行文件目录（沿用 :47-51 先例）
-add_custom_command(TARGET measurement_demo POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>"
-                "$<TARGET_FILE_DIR:measurement_demo>")
 
 # ctest 默认冒烟：非 gtest 裸可执行 + 退出码；与 ExampleXcpMasterUdp 共用 5555，
 # 均设 RUN_SERIAL 避免端口并发；端口被占时预检 exit 2，作为环境错误暴露。
@@ -88,3 +84,9 @@ add_test(NAME ExampleCppDemoCalibration
 set_tests_properties(ExampleCppDemoCalibration PROPERTIES
         RUN_SERIAL TRUE
         TIMEOUT 180)
+
+# 运行期寻址：唯一 A2L 动态库 libxcp_a2l 复制到可执行文件同目录（Windows 无 RPATH）
+add_custom_command(TARGET measurement_demo POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:libxcp::a2l>"
+                "$<TARGET_FILE_DIR:measurement_demo>")

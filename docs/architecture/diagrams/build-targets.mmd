@@ -1,0 +1,50 @@
+flowchart TB
+    classDef library fill:#eef4ff,stroke:#3b6fb6,color:#172033
+    classDef adapter fill:#e8f7ef,stroke:#2f855a,color:#173d2b
+    classDef artifact fill:#fff7e6,stroke:#b7791f,color:#5c3b00
+    classDef dep fill:#f3f4f6,stroke:#4b5563,color:#1f2937
+
+    upstream["a2l 上游静态库<br/>C++23，PRIVATE 链入 DLL"]:::dep
+    boost["Boost::locale<br/>PRIVATE 链入 DLL"]:::dep
+    fmt["libxcp::format（fmt）"]:::dep
+    threads["Threads"]:::dep
+    glog["glog（可选）"]:::dep
+    winsock["ws2_32 / advapi32（仅 Windows）"]:::dep
+    gtest["GoogleTest（测试时获取）"]:::dep
+
+    dll["libxcp_a2l<br/>SHARED（唯一 A2L 动态库）<br/>ALIAS libxcp::a2l"]:::adapter
+    bridge["libxcp_a2lbridge<br/>OBJECT（C++20）"]:::adapter
+    core["libxcp<br/>STATIC"]:::library
+    adapter["libxcp_measurement_adapter<br/>OBJECT（C++20）"]:::adapter
+    ftxui["FTXUI<br/>固定版本"]:::dep
+    nlohmann["nlohmann_json<br/>头文件依赖"]:::dep
+
+    tool["xcp_master<br/>可执行 / TUI"]:::artifact
+    examples["examples 下各可执行目标"]:::artifact
+    tests["tests 下各测试目标"]:::artifact
+
+    upstream --> dll
+    boost --> dll
+    bridge -->|对象文件吞入| dll
+    adapter -->|对象文件吞入| dll
+    bridge -.->|编译期头 PRIVATE| adapter
+    fmt --> core
+    threads --> core
+    glog -.->|可选| core
+    winsock -.->|仅 Windows| core
+
+    core --> tool
+    dll --> tool
+    ftxui --> tool
+    nlohmann --> tool
+
+    core --> examples
+    dll --> examples
+
+    core --> tests
+    dll --> tests
+    gtest --> tests
+
+    tool -.->|POST_BUILD 复制| dll
+    examples -.->|POST_BUILD 复制| dll
+    tests -.->|POST_BUILD 复制| dll

@@ -1,8 +1,8 @@
 // =============================================================================
 // a2l_smoke_test.cpp —— A2L 最小开发验证集冒烟测试（门禁清单见
 // code-plan/A2L_CMake最小开发验证集_R4.md §5）：
-//   G1 DLL 可加载 + ABI 三向校验（v3 可建 / v2、v4 必拒，批次12 ABI bump）；
-//   G1b IDoc::LastErrorChain 通道契约（批次12 新增虚函数的边界三态）；
+//   G1 错误路径：不存在的文件返回结构化 IoError（桥接公开 API，无 ABI 版本税）；
+//   G1b include 链：正常两层级合并 + 循环 include 的结构化错误链（B-18）；
 //   G2 生成的最小 A2L 可解析；
 //   G3 符号可按 module::symbol 查询（含裸名与未命中路径）；
 //   G4 B-1 地址/extension 原值保留 + AG 元素计数/地址推进；
@@ -24,9 +24,6 @@
 #include <variant>
 #include <vector>
 
-// 测试是 SDK 的合法消费者（P9 隔离只约束 a2lbridge/ 目录），
-// 但常规业务路径仍应只经 a2l_bridge.hpp；此处仅为 G1 直查 ABI 工厂。
-#include "liba2l/liba2l_api.hpp"
 #include "libxcp/a2l/a2l_bridge.hpp"
 #include "libxcp/a2l/compu_method.hpp"
 
@@ -64,6 +61,7 @@ using calmcar::xcp::a2l::ConversionKind;
 using calmcar::xcp::a2l::ErrorCode;
 using calmcar::xcp::a2l::IA2lDatabase;
 using calmcar::xcp::a2l::IDaqLayout;
+using calmcar::xcp::a2l::LoadOptions;
 using calmcar::xcp::a2l::Phase;
 using calmcar::xcp::a2l::PhysicalValue;
 using calmcar::xcp::a2l::SymbolInfo;
@@ -82,44 +80,40 @@ constexpr std::int64_t kBytePhys = 42;  ///< IDENTICAL：raw 42
 /// @brief double 物理值比较（0.5 系数二进制精确，容差仅防实现路径抖动）
 bool Near(double a, double b) { return std::fabs(a - b) < 1e-9; }
 
-/// @brief G1：DLL 加载 + ABI 三向校验（当前版本可建、v-1 与 v+1 必拒）
-void Gate1AbiCheck() {
-    liba2l::IDoc* good = liba2l::CreateDoc(liba2l::kLibA2lAbiVersion);
-    CHECK(good != nullptr);
-    if (good != nullptr) {
-        good->Release();
-    }
-    // 批次12：ABI 已 bump 到 3 —— 旧版头（v2）必须被新 DLL 拒绝，
-    // 这是 R5 "DLL 与头不同步只靠 kLibA2lAbiVersion 兜底" 的直接验证
-    liba2l::IDoc* old = liba2l::CreateDoc(liba2l::kLibA2lAbiVersion - 1);
-    CHECK(old == nullptr);
-    if (old != nullptr) {
-        old->Release();
-    }
-    liba2l::IDoc* bad = liba2l::CreateDoc(liba2l::kLibA2lAbiVersion + 1);
-    CHECK(bad == nullptr);
-    if (bad != nullptr) {
-        bad->Release();
+/// @brief G1：错误路径——不存在的文件返回结构化 IoError（桥接公开 API）
+void Gate1ErrorPath() {
+    const std::string missing_path = std::string(A2L_GOLDEN_PATH) + ".missing";
+    auto missing = A2lBridge::Load(missing_path);
+    CHECK(!missing.HasValue());
+    if (!missing.HasValue()) {
+        CHECK(missing.ErrorInfo().code == ErrorCode::IoError);
+        CHECK(missing.ErrorInfo().phase == Phase::Load);
+        CHECK(missing.ErrorInfo().message.find("file not found") !=
+              std::string::npos);
     }
 }
 
-/// @brief G1b：`IDoc::LastErrorChain` 通道契约（批次12，ABI v3 新增方法）
-/// @details 三条边界：① 空指针入参返回 kBadArgument；② 该失败**不得**改写
-///          错误通道（查询方法不污染 LastError/LastErrorCode）；③ 正常入参
-///          在未加载时返回 kOk + 空链（"无链"不是错误）。
-void Gate1bLastErrorChainChannel() {
-    liba2l::IDoc* doc = liba2l::CreateDoc(liba2l::kLibA2lAbiVersion);
-    CHECK(doc != nullptr);
-    if (doc == nullptr) {
-        return;
+/// @brief G1b：include 链（桥接公开 API，替代旧 ABI 专用例）
+/// @details 正路径：两层级 include 合并进同一快照；负路径：循环 include 在
+///          解析前被拦截，ParseFailed + 结构化链 main -> a -> b -> a（4 节点）。
+void Gate1bIncludeChain() {
+    LoadOptions require_off;
+    require_off.require_if_data_xcp = false;
+    const std::string main_path = std::string(A2L_DATA_DIR) + "/include_main.a2l";
+    auto ok = A2lBridge::Load(main_path, require_off);
+    CHECK(ok.HasValue());
+    if (ok.HasValue() && ok.Value()->Database() != nullptr) {
+        auto child = ok.Value()->Database()->Find("INC_CHILD::CHILD_M");
+        CHECK(child.HasValue());
     }
-    const liba2l::ErrorCode before = doc->LastErrorCode();
-    CHECK(doc->LastErrorChain(nullptr) == liba2l::ErrorCode::kBadArgument);
-    CHECK(doc->LastErrorCode() == before);
-    std::vector<std::string> chain;
-    CHECK(doc->LastErrorChain(&chain) == liba2l::ErrorCode::kOk);
-    CHECK(chain.empty());
-    doc->Release();
+
+    const std::string cycle_path = std::string(A2L_DATA_DIR) + "/cycle_main.a2l";
+    auto cyc = A2lBridge::Load(cycle_path, require_off);
+    CHECK(!cyc.HasValue());
+    if (!cyc.HasValue()) {
+        CHECK(cyc.ErrorInfo().code == ErrorCode::ParseFailed);
+        CHECK(cyc.ErrorInfo().include_chain.size() == 4);
+    }
 }
 
 /// @brief G3/G4：符号查询 + B-1 地址语义 + 元素计数/推进
@@ -400,10 +394,10 @@ int main(int argc, char** argv) {
         return 2;
     }
 #endif
-    // G1 —— DLL 可加载 + ABI 校验
-    Gate1AbiCheck();
-    // G1b —— LastErrorChain 通道契约（批次12 ABI v3）
-    Gate1bLastErrorChainChannel();
+    // G1 —— 错误路径（不存在文件的结构化 IoError）
+    Gate1ErrorPath();
+    // G1b —— include 链（正路径合并 + 循环结构化的错误链）
+    Gate1bIncludeChain();
 
     // G2 —— 生成的最小 A2L 可解析（同步 Load）
     auto bridge = A2lBridge::Load(A2L_GOLDEN_PATH);
