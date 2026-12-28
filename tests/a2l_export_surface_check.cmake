@@ -23,6 +23,8 @@
 #         [-DA2L_NM=<nm>] [-DA2L_DUMPBIN=<dumpbin>] -P a2l_export_surface_check.cmake
 # ============================================================================
 
+cmake_policy(SET CMP0054 NEW)
+
 foreach(_var A2L_SHARED_LIB A2L_PLATFORM)
     if(NOT DEFINED ${_var})
         message(FATAL_ERROR "缺少变量 ${_var}（调用方必须传入）")
