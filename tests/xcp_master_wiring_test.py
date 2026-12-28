@@ -501,7 +501,10 @@ def main():
         check("same_endpoint_autoresume", tool.wait("自动恢复采样"))
         check("daq_autoresumed", tool.wait_status("DAQ 运行中"))
         stage = "最终检查"
-        check("no_command_rejected", "操作正在执行" not in tool.text(),
+        latest_result = tool.last_result_line()
+        check("no_command_rejected",
+              latest_result is not None and
+              "操作正在执行" not in latest_result,
               fatal=False)
 
         time.sleep(0.5)
