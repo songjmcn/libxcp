@@ -229,6 +229,14 @@ if(LIBXCP_BUILD_XCPLITE_SLAVE)
   # 的 ServiceEmitsPeriodicHeartbeatLog），需要与示例一致的 0/1 开关。
   libxcp_configure_program_logging(XcpliteIntegration)
 
+  # GoogleTest 在构建期执行该可执行文件以发现用例；必须先注册 DLL 复制，
+  # 并确保复制 POST_BUILD 命令早于 gtest_discover_tests 注册的发现命令。
+  # Windows 下可执行文件找不到 libxcp_a2l.dll 时会以 0xc0000135 退出。
+  add_custom_command(TARGET XcpliteIntegration POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                  "$<TARGET_FILE:libxcp::a2l>"
+                  "$<TARGET_FILE_DIR:XcpliteIntegration>")
+
   gtest_discover_tests(XcpliteIntegration DISCOVERY_TIMEOUT 120)
 endif()
 
@@ -823,7 +831,6 @@ foreach(_a2l_test_target IN ITEMS
         MeasurementAdapterTest
         XcpMasterRenderBenchTest
         XcpMasterTcpIntegration
-        XcpliteIntegration
         )
   if(TARGET ${_a2l_test_target})
     add_custom_command(TARGET ${_a2l_test_target} POST_BUILD
