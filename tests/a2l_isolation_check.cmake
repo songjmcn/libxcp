@@ -10,8 +10,15 @@
 #      —— 上游 a2llib / Boost 头只能在 SDK 内部源码出现；公开头是唯一 DLL 的
 #      可交付接口，消费方不得再看到上游与 Boost 的传递依赖。
 #      src/ 内部源码（装载器/映射层）允许包含上游头，不再扫描。
-#   S2 主树 include/ 与 src/ 内 `liba2l` / `a2lbridge` / `calmcar::xcp::a2l`
-#      命中数必须 == 0 —— 主库 libxcp 不得知道 A2L 栈的存在（对等库方向纪律）。
+#   S2 主树 include/ 与 src/ 内以下模式命中数必须 == 0 —— 主库 libxcp 不得
+#      知道 A2L 栈的存在（对等库方向纪律）：
+#        a) 字面量 `liba2l` / `a2lbridge` / `calmcar::xcp::a2l`（全名引用）；
+#        b) B4 整改新增：`#include` 公开头路径（`libxcp/a2l/` 桥接公开头、
+#           `a2l/a2l_measurement` / `a2l/event_bound` 适配公开头）——核心经
+#           公开头反向依赖 A2L 栈的最自然写法，路径不含 a) 的任何字面量；
+#        c) B4 整改新增：相对命名空间引用 `a2l::`（覆盖 `using X = a2l::Y`、
+#           `a2l::A2lBridge` 等，不必写全 calmcar::xcp::a2l）与
+#           `using namespace a2l;`  using 指令。
 #
 # 用法（由 tests/CMakeLists.txt 的 add_test 调用）：
 #   cmake -DA2L_BRIDGE_DIR=<dir> -DA2L_ADAPTER_INCLUDE_DIR=<dir>
@@ -50,8 +57,15 @@ set(_s2_files 0)
 foreach(_f IN LISTS _main_files)
     file(READ "${_f}" _content)
     math(EXPR _s2_files "${_s2_files} + 1")
+    # a) 全名字面量；b) #include 公开头路径（尖括号/引号两式）；
+    # c) 相对命名空间引用与 using 指令（B4：核心经公开头 + using 别名
+    #    反向依赖 A2L 栈时不写全名，旧三模式检不出）。
     if(_content MATCHES "liba2l" OR _content MATCHES "a2lbridge" OR
-       _content MATCHES "calmcar::xcp::a2l")
+       _content MATCHES "calmcar::xcp::a2l" OR
+       _content MATCHES "#include[ \t]*[<\"]libxcp/a2l/" OR
+       _content MATCHES "#include[ \t]*[<\"]a2l/(a2l_measurement|event_bound)" OR
+       _content MATCHES "a2l::" OR
+       _content MATCHES "using[ \t]+namespace[ \t]+a2l[ \t]*;")
         message(STATUS "S2 命中：${_f}")
         math(EXPR _s2_hits "${_s2_hits} + 1")
     endif()

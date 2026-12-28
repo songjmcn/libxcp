@@ -523,7 +523,13 @@ private:
         last_include_chain_.clear();
     }
 
-    /** 异步线程体：跑内部加载流程（带阶段进度回调）并把结果码回抛完成回调。 */
+    /**
+     * @brief 异步线程体：跑内部加载流程（带阶段进度回调）并把结果码回抛完成回调。
+     * @details B2：完成回调调用包 try/catch——本线程体是 noexcept，回调内
+     *          抛出的异常一旦穿越将直接 std::terminate 整个进程；桥接层已
+     *          对用户回调做异常防护，此处为纵深防御（任何消费方的回调都
+     *          不得使装载器线程崩溃）。异常吞掉后照常复位回调持有。
+     */
     void RunAsyncParse() noexcept {
         ErrorCode code = ErrorCode::Internal;
         try {
@@ -533,7 +539,11 @@ private:
             code = ErrorCode::Internal;
         }
         if (completed_cb_local_) {
-            completed_cb_local_(static_cast<int>(code));
+            // B2：回调异常绝不外抛（noexcept 线程体，见上）
+            try {
+                completed_cb_local_(static_cast<int>(code));
+            } catch (...) {
+            }
         }
         completed_cb_local_ = nullptr;
         progress_cb_local_ = nullptr;
@@ -545,6 +555,20 @@ private:
         // B-17：先收集所有含有效 IF_DATA 块的 MODULE（unordered_map 顺序
         // 不稳定，但选择只依赖"恰好一个"或"按名精确匹配"，不依赖顺序）
         std::vector<const ::a2l::Module*> if_data_candidates;
+        /**
+         * @brief B7：带模块归属的 COMPU_METHOD 候选（确定性 first-wins 用）。
+         * @details 上游 Modules()/CompuMethods() 均为 unordered_map，迭代
+         *          顺序不稳定；跨模块同名方法不能在遍历中直接取首个，
+         *          先收集候选，循环结束后按模块名升序排序再取首个。
+         */
+        struct ConversionCandidate {
+            std::string module_name;      ///< 所属 MODULE 名（排序主键）
+            std::string name;             ///< COMPU_METHOD 名
+            const ::a2l::CompuMethod* cm; ///< 上游方法对象（保证非空）
+            const ::a2l::Module* module;  ///< 所属 MODULE（BuildConversion 需要）
+        };
+        /// @brief B7：全部 COMPU_METHOD 候选（循环后排序，胜者确定）
+        std::vector<ConversionCandidate> conversion_candidates;
         for (const auto& [mod_name, module_ptr] : project.Modules()) {
             if (!module_ptr) {
                 continue;
@@ -562,11 +586,14 @@ private:
                     symbols_.push_back(detail::BuildCharacteristicSymbol(*c, module));
                 }
             }
-            // COMPU_METHOD 全量快照（bridge 可按名二次查询）
+            // COMPU_METHOD 全量快照（bridge 可按名二次查询）。
+            // B7：此处只收集带模块归属的候选，确定性 first-wins 在循环后
+            // 统一做（旧实现按 unordered_map 迭代顺序取首个，跨模块同名
+            // 方法的胜者不确定）。
             for (const auto& [name, cm] : module.CompuMethods()) {
-                if (cm && conversions_.find(name) == conversions_.end()) {
-                    conversions_.emplace(name,
-                                         detail::BuildConversion(cm.get(), module));
+                if (cm) {
+                    conversion_candidates.push_back(ConversionCandidate{
+                        module.Name(), name, cm.get(), &module});
                 }
             }
             // TYPEDEF_STRUCTURE / INSTANCE 元数据（批次13，B-12）：
@@ -608,6 +635,22 @@ private:
             if (detail::FindXcpBlock(module, /*want_plus=*/true) != nullptr ||
                 detail::FindXcpBlock(module, /*want_plus=*/false) != nullptr) {
                 if_data_candidates.push_back(&module);
+            }
+        }
+        // B7：跨模块同名 COMPU_METHOD 按模块名升序确定性 first-wins——
+        // 排序后字典序最小的模块名恒胜，与哈希桶顺序/声明顺序无关；
+        // GetConversion 公开签名不变（仍按裸名查询）。
+        std::sort(conversion_candidates.begin(), conversion_candidates.end(),
+                  [](const ConversionCandidate& a, const ConversionCandidate& b) {
+                      if (a.module_name != b.module_name) {
+                          return a.module_name < b.module_name;
+                      }
+                      return a.name < b.name;
+                  });
+        for (const ConversionCandidate& cand : conversion_candidates) {
+            if (conversions_.find(cand.name) == conversions_.end()) {
+                conversions_.emplace(cand.name,
+                                     detail::BuildConversion(cand.cm, *cand.module));
             }
         }
         // B-17 IF_DATA 来源选择：指定 active_module 则精确匹配；未指定时

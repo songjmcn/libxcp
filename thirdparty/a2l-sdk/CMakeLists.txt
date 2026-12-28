@@ -91,7 +91,19 @@ target_precompile_headers(a2l PRIVATE <algorithm> <sstream>)
 #     （自动发现 + FATAL_ERROR 指引），本工程直接复用其缓存结果；
 #   - build-sdk.ps1 独立构建：脚本传入 -DBoost_DIR=<...>/cmake/Boost-<ver>。
 # 两条路径最终都落到同一次 find_package（CONFIG 包幂等）。
-find_package(Boost CONFIG REQUIRED COMPONENTS locale filesystem process)
+# B8 整改：版本区间 [1.86.0, 1.87.0)。依据：三平台 CI（linux.yml/macos.yml/
+# msbuild.yml 的 BOOST_VERSION）、本机 macOS、Linux 验证容器与 Windows VM
+# 全部固定 Boost 1.86.0；项目口径即三平台统一 1.86.0（见 macos.yml 注释：
+# brew 漂移版本的 locale/filesystem ABI 差异只在运行时暴露）。下限取已验证
+# 版本，上限排除未验证的漂移版本；与根 CMakeLists.txt 的区间保持一致。
+find_package(Boost 1.86.0...<1.87.0 CONFIG REQUIRED COMPONENTS locale filesystem process)
+# B8 补充：Boost 官方 BoostConfigVersion.cmake 不处理版本区间（只判不低于
+# 下限），区间上限对其不生效，显式复核上限（与根 CMakeLists.txt 同口径）。
+if(Boost_VERSION VERSION_GREATER_EQUAL 1.87.0)
+    message(FATAL_ERROR
+            "a2l-sdk requires Boost 1.86.x, but found ${Boost_VERSION} at "
+            "${Boost_DIR}. Pass -DBoost_DIR=<prefix>/lib/cmake/Boost-1.86.0.")
+endif()
 if (TARGET Boost::locale)
     get_target_property(_liba2l_boost_loc Boost::locale IMPORTED_LOCATION_RELEASE)
     if (NOT _liba2l_boost_loc)
@@ -124,12 +136,15 @@ if(TARGET libxcp)
     add_library(libxcp::a2l ALIAS libxcp_a2l)
 
     # OBJECT 库不传播 usage requirements：此处自建 PUBLIC 接口（头路径 + C++20）。
+    # B5 整改：核心头路径由 CMAKE_SOURCE_DIR（超级工程 add_subdirectory 集成时
+    # 指向外部根，下游找不到核心头）改为相对本工程目录锚定：
+    # thirdparty/a2l-sdk 上溯两级即 libxcp 根，独立构建与超级工程两种形态一致。
     target_compile_features(libxcp_a2l PUBLIC cxx_std_20)
     target_include_directories(libxcp_a2l
         PUBLIC
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/a2lbridge/include>
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/adapter/include>
-            $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
     set_target_properties(libxcp_a2l PROPERTIES
@@ -166,27 +181,50 @@ if(TARGET libxcp)
         # --exclude-libs 只管静态库成员；OBJECT 库自身目标文件里 libstdc++ 头文件的
         # 模板实例带 _GLIBCXX_VISIBILITY(default)，-fvisibility=hidden 也压不住，
         # 会在 Linux 导出面上外露。这里用 version script 把白名单之外的符号置
-        # local；白名单与 tests/a2l_export_surface_check.cmake 的 _allowed_tokens
-        # 一一对应（只有 LIBXCP_A2L_API 标注的公开接口可导出）。
+        # local；白名单与 tests/a2l_export_surface_check.cmake 的 _allowed_patterns
+        # 同步（B3 整改：锚定精确匹配，只有 LIBXCP_A2L_API 标注的公开接口可导出）。
+        # Itanium 修饰名锚定：命名空间前缀 + 长度前缀精确名（长度前缀天然排除
+        # ConvertForwardHelper 这类更长的同前缀内部名）；类成员 glob 以类名
+        # 收尾后通配，RTTI 符号以尾随 E 精确收尾。
+        # 返工（Lead 裁定）：Linux ELF 原始符号带 Itanium _Z 前缀（_ZN…），
+        # version script 按整名 glob 匹配，故每条 pattern 必须带前导 _；
+        # 门禁脚本侧已统一剥前导下划线，白名单正则不受影响。
+        # 返工2（容器实测）：GCC 对返回类型含 std::string 的自由函数插入
+        # cxx11 ABI tag（ConvertForwardB5cxx11E…），故自由函数 glob 不锚定
+        # 尾随 E，只靠长度前缀锚定精确名（自由函数名后不可能再嵌套名字组件，
+        # 20ConvertForwardHelper 这类更长内部名长度前缀不同，仍被排除）。
         set(_a2l_export_map "${CMAKE_CURRENT_BINARY_DIR}/libxcp_a2l_exports.map")
         file(WRITE "${_a2l_export_map}"
 "{
   global:
-    *A2lBridge*;
-    *A2lMeasurementDatabase*;
-    *EventBoundMeasurementDatabase*;
-    *EvaluateToPhysical*;
-    *EvaluateFromPhysical*;
-    *ConvertForward*;
-    *ConvertInverse*;
-    *CheckRecordLayoutExecutable*;
-    *ComputeElementAddress*;
-    *CountElements*;
-    *ToString*;
+    _ZN7calmcar3xcp3a2l9A2lBridge*;
+    _ZNK7calmcar3xcp3a2l9A2lBridge*;
+    _ZN7calmcar3xcp3a2l18EvaluateToPhysical*;
+    _ZN7calmcar3xcp3a2l20EvaluateFromPhysical*;
+    _ZN7calmcar3xcp3a2l14ConvertForward*;
+    _ZN7calmcar3xcp3a2l14ConvertInverse*;
+    _ZN7calmcar3xcp3a2l27CheckRecordLayoutExecutable*;
+    _ZN7calmcar3xcp3a2l21ComputeElementAddress*;
+    _ZN7calmcar3xcp3a2l13CountElements*;
+    _ZN7calmcar3xcp3a2l8ToString*;
+    _ZN7calmcar3xcp22A2lMeasurementDatabase*;
+    _ZNK7calmcar3xcp22A2lMeasurementDatabase*;
+    _ZN7calmcar3xcp29EventBoundMeasurementDatabase*;
+    _ZNK7calmcar3xcp29EventBoundMeasurementDatabase*;
+    _ZTIN7calmcar3xcp22A2lMeasurementDatabaseE;
+    _ZTSN7calmcar3xcp22A2lMeasurementDatabaseE;
+    _ZTVN7calmcar3xcp22A2lMeasurementDatabaseE;
+    _ZTIN7calmcar3xcp29EventBoundMeasurementDatabaseE;
+    _ZTSN7calmcar3xcp29EventBoundMeasurementDatabaseE;
+    _ZTVN7calmcar3xcp29EventBoundMeasurementDatabaseE;
   local: *;
 };
 ")
         target_link_options(libxcp_a2l PRIVATE
             "-Wl,--version-script=${_a2l_export_map}")
+        # map 由 file(WRITE) 在 configure 期生成，链接器不会自动追踪它；
+        # 显式登记为链接依赖，白名单变更后增量构建才会重新链接生效
+        # （返工2 容器实测：缺此依赖时 ninja "no work to do"，旧导出面残留）。
+        set_target_properties(libxcp_a2l PROPERTIES LINK_DEPENDS "${_a2l_export_map}")
     endif()
 endif()

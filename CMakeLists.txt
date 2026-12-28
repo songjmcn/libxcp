@@ -444,14 +444,31 @@ endif()
 # CONFIG 模式 + NO_CMAKE_ENVIRONMENT_PATH：只认显式 -DBoost_DIR 与上述搜索
 # 提示，忽略 vcpkg 等环境注入的 Boost_ROOT，避免误选缺 locale/process 组件
 # 的发行版（本机实测 vcpkg 全局集成会劫持裸 find_package）。
-find_package(Boost CONFIG COMPONENTS locale filesystem process
+# B8 整改：版本区间 [1.86.0, 1.87.0)。依据：三平台 CI（.github/workflows/
+# linux.yml、macos.yml、msbuild.yml 的 BOOST_VERSION）、本机 macOS、Linux 验证
+# 容器与 Windows VM 全部固定 Boost 1.86.0；项目口径即三平台统一 1.86.0
+# （macos.yml 注释：brew 漂移版本的 locale/filesystem ABI 差异只在运行时
+# 暴露）。下限取已验证版本，上限排除未验证的漂移版本；与 thirdparty/a2l-sdk
+# 的 find_package 区间保持一致，避免两处口径分叉。
+find_package(Boost 1.86.0...<1.87.0 CONFIG COMPONENTS locale filesystem process
              HINTS ${_libxcp_boost_search_hints} NO_CMAKE_ENVIRONMENT_PATH)
 if(NOT Boost_FOUND)
   message(FATAL_ERROR
-          "libxcp requires Boost (CONFIG package with components "
+          "libxcp requires Boost 1.86.x (CONFIG package with components "
           "locale, filesystem, process) for the mandatory A2L stack.\n"
-          "Install Boost or pass -DBoost_DIR=<prefix>/lib/cmake/Boost-<version> "
+          "Install Boost 1.86.0 or pass -DBoost_DIR=<prefix>/lib/cmake/Boost-<version> "
           "(e.g. C:/boost/lib/cmake/Boost-1.86.0 on this machine).")
+endif()
+# B8 补充：Boost 官方 BoostConfigVersion.cmake 只判"不低于请求下限"
+# （AnyNewerVersion 语义），不处理版本区间，CMake 会信任其 COMPATIBLE 结论
+# ——区间上限对它不生效（本机 cmake 4.2.3 实测 1.92.0 会被放行）。这里用
+# Boost_VERSION 显式复核上限，确保三平台统一 1.86.x 口径真正落地。
+if(Boost_VERSION VERSION_GREATER_EQUAL 1.87.0)
+  message(FATAL_ERROR
+          "libxcp requires Boost 1.86.x, but found ${Boost_VERSION} at "
+          "${Boost_DIR}. Drifted Boost versions are not validated "
+          "(locale/filesystem ABI differences only surface at runtime); "
+          "pass -DBoost_DIR=<prefix>/lib/cmake/Boost-1.86.0.")
 endif()
 unset(_libxcp_boost_search_hints)
 

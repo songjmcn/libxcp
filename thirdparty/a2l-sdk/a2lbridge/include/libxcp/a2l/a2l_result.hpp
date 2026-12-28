@@ -2,7 +2,7 @@
 // a2l_result.hpp —— C++20 自有 Result<T>/Error（B-19，设计文档 §4.2 附注）
 //
 // 纪律：
-//   1. 异常不跨 liba2l.dll 边界（SDK 侧已捕获并转整型码），桥接层内部同样
+//   1. 异常不跨 libxcp_a2l 边界（SDK 侧已捕获并转整型码），桥接层内部同样
 //      一律用 Result 表达失败，禁止用异常做控制流。
 //   2. ErrorCode / Severity / Phase 为枚举，业务逻辑只匹配枚举，
 //      禁止匹配 message 字符串（LastError() 仅作 UI 展示视图）。

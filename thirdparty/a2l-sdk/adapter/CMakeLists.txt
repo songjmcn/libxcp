@@ -32,7 +32,10 @@ target_include_directories(libxcp_measurement_adapter
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
+        # B5 整改（Lead 批准扩展）：核心头路径由 CMAKE_SOURCE_DIR（超级工程
+        # 集成时指向外部根）改为相对本目录锚定；adapter 位于
+        # thirdparty/a2l-sdk/adapter，上溯三级即 libxcp 根。
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../include
         ${CMAKE_CURRENT_SOURCE_DIR}/../a2lbridge/include
 )
 

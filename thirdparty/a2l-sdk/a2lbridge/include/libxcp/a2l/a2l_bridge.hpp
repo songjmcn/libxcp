@@ -1,7 +1,7 @@
 // =============================================================================
 // a2l_bridge.hpp —— 桥接层门面（设计文档 §4.5，B-16/B-20）
 //
-// 这是主树唯一入口：Load/LoadAsync 管理 liba2l.dll 生命周期并发布不可变
+// 这是主树唯一入口：Load/LoadAsync 管理 libxcp_a2l 生命周期并发布不可变
 // 快照；Database()/XcpInfo() 在快照发布后才可用（加载中 NotReady）。
 // =============================================================================
 
@@ -100,12 +100,15 @@ public:
         const std::string& file_path, const LoadOptions& options = {});
 
     /**
-     * @brief 异步加载：解析在 liba2l.dll 内部线程进行
+     * @brief 异步加载：解析在 libxcp_a2l 内部线程进行
      * @param file_path 本地路径
      * @param options 加载选项
      * @param ready 完成回调（可能运行在 SDK 线程；参数为加载结果）
      * @return 受理成功/失败；受理失败时不会调用 ready
      * @note 回调返回之前不得销毁本对象（A-11）。
+     * @note 回调异常契约（B2）：ready 内抛出的异常由桥接层捕获吞掉，
+     *       绝不外抛（SDK 线程体为 noexcept，异常穿越将终止进程）；
+     *       加载结果在回调调用前已交付，回调异常不影响已发布的快照。
      */
     [[nodiscard]] static Result<std::unique_ptr<A2lBridge>> LoadAsync(
         const std::string& file_path, const LoadOptions& options,
@@ -128,7 +131,8 @@ public:
 
     /**
      * @brief 加载期告警清单（批次15，F6/D4）
-     * @return 只读引用；无告警时为空（快照未发布时也为空，不报错）
+     * @return 只读引用；无告警时为空。快照未发布（加载中/失败）时经
+     *         ready 门（B11）一律返回静态空表，不报错，也不读未发布成员。
      * @details 告警 = "某个事实被放弃了，但不阻断加载"，当前两项：
      *          ① STRUCTURE/INSTANCE 与已有符号同名而被跳过的条目（B-13 保留
      *            测量/标定量，被丢弃的一方不能无声）；

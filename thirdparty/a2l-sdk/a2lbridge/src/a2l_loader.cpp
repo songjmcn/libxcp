@@ -19,12 +19,21 @@
 namespace calmcar::xcp::a2l::detail {
 namespace {
 
-/** @brief 剔除行注释与块注释（保留字符串字面量，其内可能含 include 路径）。 */
+/**
+ * @brief 剔除行注释与块注释（保留字符串字面量，其内可能含 include 路径）。
+ * @details 引号状态跟踪（B1）：双引号串内不识别 // 与 /* 注释起始符——
+ *          描述串里的 URL（如 "see http://example.com"）不再吞掉同行后续
+ *          的 /include，循环 include 预扫描保护恢复生效。串内转义与上游
+ *          词法（a2lflexer.l 的 string 规则）对齐：反斜杠连同其后一个字符
+ *          原样保留（含 \" 与 \\）；串内连续两个双引号（""）视为转义引号，
+ *          不闭串。未闭合的串保留到文件尾（与上游词法的宽容口径一致）。
+ */
 std::string StripLineAndBlockComments(const std::string& text) {
     std::string out;
     out.reserve(text.size());
     bool in_line = false;
     bool in_block = false;
+    bool in_string = false;  ///< B1：是否处于双引号描述串内
     for (std::size_t i = 0; i < text.size(); ++i) {
         const char c = text[i];
         const char n = (i + 1 < text.size()) ? text[i + 1] : '\0';
@@ -40,6 +49,32 @@ std::string StripLineAndBlockComments(const std::string& text) {
                 in_block = false;
                 ++i;
             }
+            continue;
+        }
+        if (in_string) {
+            // B1：串内一律按普通字符保留，不识别注释起始符
+            if (c == '\\' && i + 1 < text.size()) {
+                // 反斜杠转义：连同被转义字符原样保留（含 \" 与 \\）
+                out.push_back(c);
+                out.push_back(text[i + 1]);
+                ++i;
+            } else if (c == '"' && n == '"') {
+                // "" 双引号转义：不闭串（上游 string 规则的 "" 分支）
+                out.push_back(c);
+                out.push_back(n);
+                ++i;
+            } else {
+                if (c == '"') {
+                    in_string = false;  // 描述串结束
+                }
+                out.push_back(c);
+            }
+            continue;
+        }
+        if (c == '"') {
+            // B1：进入描述串，串内的 // 与 /* 不再是注释起始符
+            in_string = true;
+            out.push_back(c);
             continue;
         }
         if (c == '/' && n == '/') {

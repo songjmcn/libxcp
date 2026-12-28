@@ -6,6 +6,7 @@
 // =============================================================================
 
 #include <atomic>
+#include <cstdint>
 #include <exception>
 #include <functional>
 #include <new>
@@ -240,13 +241,26 @@ Result<std::unique_ptr<A2lBridge>> A2lBridge::Load(const std::string& file_path,
         }
         return e;
     }
-    if (!impl->PublishSnapshot(options.require_if_data_xcp)) {
-        return Error(impl->last_error);
-    }
+    // B2：快照发布与桥接对象构造同样纳入异常防护（bad_alloc 等）——
+    // 公开契约只以 Result 表达失败，异常绝不外抛；构造改 nothrow new，
+    // 分配失败返回结构化 Internal 而不是抛出。
+    try {
+        if (!impl->PublishSnapshot(options.require_if_data_xcp)) {
+            return Error(impl->last_error);
+        }
 
-    std::unique_ptr<A2lBridge> bridge(new A2lBridge());
-    bridge->m_impl_ = std::move(impl);
-    return bridge;
+        std::unique_ptr<A2lBridge> bridge(new (std::nothrow) A2lBridge());
+        if (bridge == nullptr) {
+            return BridgeError(ErrorCode::Internal, Phase::Load,
+                               "内存分配失败");
+        }
+        bridge->m_impl_ = std::move(impl);
+        return bridge;
+    } catch (const std::exception& ex) {
+        return BridgeError(ErrorCode::Internal, Phase::Load, ex.what());
+    } catch (...) {
+        return BridgeError(ErrorCode::Internal, Phase::Load, "未知异常");
+    }
 }
 
 Result<std::unique_ptr<A2lBridge>> A2lBridge::LoadAsync(
@@ -265,19 +279,36 @@ Result<std::unique_ptr<A2lBridge>> A2lBridge::LoadAsync(
 
     // 指针借用给回调线程；所有权在 move 进 bridge 后仍指向同一 Impl 对象
     Impl* raw = impl.get();
-    std::unique_ptr<A2lBridge> bridge(new A2lBridge());
+    // B2：构造改 nothrow new（与同步 Load 同口径），分配失败返回结构化错误
+    std::unique_ptr<A2lBridge> bridge(new (std::nothrow) A2lBridge());
+    if (bridge == nullptr) {
+        return BridgeError(ErrorCode::Internal, Phase::Load, "内存分配失败");
+    }
     bridge->m_impl_ = std::move(impl);
 
     // SDK 契约：LoadAsync 立即受理并在内部线程完成解析；completed_cb 可能
     // 运行在 SDK 线程。桥接层在回调里发布快照（B-20）后转发用户回调。
-    raw->user_cb = std::move(ready_callback);
-    raw->require_if_data_xcp = options.require_if_data_xcp;
-    // 批次10：B-17/B-18 选项在受理前生效（SDK 受理时拷贝配置进线程态）
-    raw->doc->SetActiveModule(options.active_module);
-    raw->doc->AllowIncludeOutsideRoot(options.allow_include_outside_root);
+    // B2：受理路径同样不得外抛异常（与同步 Load 同一根因）——选项配置的
+    // 字符串拷贝可能抛 bad_alloc；失败时清空回调并返回结构化错误。
+    try {
+        raw->user_cb = std::move(ready_callback);
+        raw->require_if_data_xcp = options.require_if_data_xcp;
+        // 批次10：B-17/B-18 选项在受理前生效（SDK 受理时拷贝配置进线程态）
+        raw->doc->SetActiveModule(options.active_module);
+        raw->doc->AllowIncludeOutsideRoot(options.allow_include_outside_root);
+    } catch (const std::exception& ex) {
+        raw->user_cb = nullptr;
+        return BridgeError(ErrorCode::Internal, Phase::Load, ex.what());
+    } catch (...) {
+        raw->user_cb = nullptr;
+        return BridgeError(ErrorCode::Internal, Phase::Load, "未知异常");
+    }
     const ErrorCode start = raw->doc->LoadAsync(
         file_path, options.module_information_only, nullptr, [raw](int code) {
-            Result<void> outcome = [&]() -> Result<void> {
+            // B2：结果构造/快照发布同样可能抛异常（bad_alloc 等），统一转
+            // Internal 交付；异常绝不逸出本回调（SDK 线程体是 noexcept，
+            // 穿越将 std::terminate 整个进程）。
+            const auto build_outcome = [&]() -> Result<void> {
                 if (code != static_cast<int>(ErrorCode::Ok)) {
                     // 批次12：与同步分支对称——message 取 SDK 文本（原先硬
                     // 编码"异步解析失败"丢失了定位信息），固定语义标记进
@@ -308,9 +339,25 @@ Result<std::unique_ptr<A2lBridge>> A2lBridge::LoadAsync(
                     return Error(raw->last_error);
                 }
                 return Result<void>{};
+            };
+            Result<void> outcome = [&]() -> Result<void> {
+                try {
+                    return build_outcome();
+                } catch (const std::exception& ex) {
+                    return BridgeError(ErrorCode::Internal, Phase::Load,
+                                       ex.what());
+                } catch (...) {
+                    return BridgeError(ErrorCode::Internal, Phase::Load,
+                                       "未知异常");
+                }
             }();
             if (raw->user_cb) {
-                raw->user_cb(std::move(outcome));
+                // B2：消费方回调异常在此吞掉——结果已交付，回调自身失败
+                // 不得终止进程，也不影响已发布快照（契约见头文件 LoadAsync）。
+                try {
+                    raw->user_cb(std::move(outcome));
+                } catch (...) {
+                }
             }
         });
     if (start != ErrorCode::Ok) {
@@ -344,8 +391,14 @@ const IA2lDatabase* A2lBridge::Database() const noexcept {
 }
 
 const std::vector<LoadWarning>& A2lBridge::ListLoadWarnings() const noexcept {
-    // 加载中/失败时该向量尚未装配（PublishSnapshot 是唯一写入点）→ 空表，
-    // 与 Database() 的 NotReady 语义一致：不报错，但也不给半份告警
+    // B11：ready 门——加载中/失败时快照未发布，告警向量尚未装配
+    // （PublishSnapshot 是唯一写入点），统一返回静态空表，与 Database() 的
+    // NotReady 语义一致：不报错，但也不给半份告警；不读未发布成员，
+    // 消除与发布线程的数据竞争。公开签名不变。
+    if (!m_impl_->ready.load(std::memory_order_acquire)) {
+        static const std::vector<LoadWarning> kEmptyWarnings;  ///< 未发布期空表
+        return kEmptyWarnings;
+    }
     return m_impl_->load_warnings;
 }
 
@@ -386,6 +439,21 @@ Result<std::unique_ptr<IDaqLayout>> A2lBridge::CreateDaqLayout() const {
     for (const DaqListLayout& l : snapshot.lists) {
         if (!l.first_pid.has_value()) {
             continue;
+        }
+        // B6：FIRST_PID + ODT 数必须落在 uint8 PID 编号空间内（≤256），
+        // 否则下方 static_cast<uint8_t> 回绕，与其它列表的路由撞号 →
+        // 静默错解码。越界 fail-closed：整体拒绝并返回结构化错误；
+        // 范围内列表的路由语义不变（保护清单第2条）。
+        const std::uint64_t pid_end =
+            static_cast<std::uint64_t>(*l.first_pid) + l.odts.size();
+        if (pid_end > 256U) {
+            return BridgeError(
+                ErrorCode::BadArgument, Phase::Layout,
+                "DAQ_LIST " + std::to_string(l.number) +
+                    " 的 FIRST_PID + ODT 数超出 PID 编号空间（256）："
+                    "FIRST_PID=" +
+                    std::to_string(static_cast<unsigned>(*l.first_pid)) +
+                    "，ODT 数=" + std::to_string(l.odts.size()));
         }
         for (std::size_t i = 0; i < l.odts.size(); ++i) {
             snapshot.routes.push_back(

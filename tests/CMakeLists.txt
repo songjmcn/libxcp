@@ -674,6 +674,38 @@ if(MSVC)
 endif()
 gtest_discover_tests(A2lIncludeLogTest DISCOVERY_TIMEOUT 60)
 
+# ----------------------------------------------------------------------------
+# A2lBridgeRobustnessTest —— 蓝军整改桥接层回归（B1/B2/B6/B11）
+# 公开 API 用例：链接唯一 A2L 动态库 libxcp::a2l；语料内联，不依赖 golden 夹具。
+# ----------------------------------------------------------------------------
+add_executable(A2lBridgeRobustnessTest a2l_bridge_robustness_test.cpp)
+target_compile_features(A2lBridgeRobustnessTest PRIVATE cxx_std_20)
+target_link_libraries(A2lBridgeRobustnessTest PRIVATE
+        libxcp::a2l GTest::gtest libxcp_test_main)
+if(MSVC)
+  target_compile_options(A2lBridgeRobustnessTest PRIVATE /utf-8)
+endif()
+gtest_discover_tests(A2lBridgeRobustnessTest DISCOVERY_TIMEOUT 60)
+
+# ----------------------------------------------------------------------------
+# A2lConversionDeterminismTest —— 蓝军整改 B7：跨模块同名 COMPU_METHOD 确定性
+# A2lLoader 是内部符号（未从 libxcp_a2l 导出），仿 A2lIncludeLogTest 先例直接
+# 链接桥接层对象库 libxcp_a2lbridge 与上游静态目标 a2l；定义 BUILDING_DLL 使
+# Windows 下公开符号的 dllexport/dllimport 属性与对象库编译口径一致。
+# ----------------------------------------------------------------------------
+add_executable(A2lConversionDeterminismTest a2l_conversion_determinism_test.cpp)
+target_compile_features(A2lConversionDeterminismTest PRIVATE cxx_std_20)
+target_include_directories(A2lConversionDeterminismTest PRIVATE
+        ${PROJECT_SOURCE_DIR}/thirdparty/a2l-sdk/a2lbridge/src)
+target_compile_definitions(A2lConversionDeterminismTest PRIVATE
+        LIBXCP_A2L_BUILDING_DLL)
+target_link_libraries(A2lConversionDeterminismTest PRIVATE
+        libxcp_a2lbridge a2l Boost::locale GTest::gtest libxcp_test_main)
+if(MSVC)
+  target_compile_options(A2lConversionDeterminismTest PRIVATE /utf-8)
+endif()
+gtest_discover_tests(A2lConversionDeterminismTest DISCOVERY_TIMEOUT 60)
+
 if(LIBXCP_ENABLE_LOG)
   # 独立探针用于黑盒检查日志文件、标准流隔离、不可写目录与 discovery。
   add_executable(libxcp_logging_probe logging_probe.cpp)
@@ -780,6 +812,7 @@ gtest_discover_tests(XcpV15AlignmentInteropTest DISCOVERY_TIMEOUT 60
 # ----------------------------------------------------------------------------
 foreach(_a2l_test_target IN ITEMS
         A2lCalibrationAccessTest
+        A2lBridgeRobustnessTest
         A2lDaqEventListsTest
         A2lE2E
         A2lGolden
