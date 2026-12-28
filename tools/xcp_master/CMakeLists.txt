@@ -12,11 +12,16 @@ FetchContent_Declare(ftxui
   GIT_SHALLOW FALSE)
 FetchContent_MakeAvailable(ftxui)
 
-add_executable(xcp_master main.cpp)
+# mcap_recorder.cpp：DAQ 事件通道 MCAP 异步录制器
+#（本目标内唯一 MCAP_IMPLEMENTATION TU）。
+add_executable(xcp_master main.cpp mcap_recorder.cpp)
 target_compile_features(xcp_master PRIVATE cxx_std_20)
+# mcap::headers：根 CMake FetchContent 引入的 MCAP 纯头库
+#（录制格式读写），仅 PRIVATE 链接，不合入 libxcp 主库。
 target_link_libraries(xcp_master PRIVATE
   libxcp::libxcp libxcp::a2l
-  ftxui::ftxui)
+  ftxui::ftxui
+  mcap::headers)
 # nlohmann/json 以纯头文件 vendor 入库（include/vendor/nlohmann_json），
 # 不走 FetchContent；此处只暴露头文件搜索路径（PRIVATE，不外泄给使用方）。
 target_include_directories(xcp_master PRIVATE

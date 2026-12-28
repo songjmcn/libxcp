@@ -14,6 +14,8 @@ ctest --test-dir build -C Release --output-on-failure
 
 Disable the tool with `-DLIBXCP_BUILD_TOOLS=OFF` (the default). This option is independent of `LIBXCP_BUILD_EXAMPLES` and does not enable XCPlite. When tools are enabled, CMake fetches FTXUI v7.0.3 at a pinned commit using FetchContent; it is not a submodule and is not stored in `thirdparty/`. For offline builds, set CMake's standard `FETCHCONTENT_SOURCE_DIR_FTXUI` override to a matching local checkout. The A2L bridge runtime library is copied beside the executable by the tool target. The project-owned `thirdparty/a2l-sdk` integration explicitly links Boost.Locale and uses it for A2L log timestamps; provide a Boost package built for the same compiler ABI.
 
+When tools or tests are enabled (either `LIBXCP_BUILD_TOOLS` or `LIBXCP_BUILD_TESTS`), CMake also fetches foxglove/mcap C++ v2.2.0 via FetchContent as a URL tarball with SHA256 verification (header-only; not a submodule and not stored in `thirdparty/`). With `MCAP_COMPRESSION_NO_LZ4` and `MCAP_COMPRESSION_NO_ZSTD` defined it has zero third-party dependencies, and both recording and conversion run without compression. mcap is used only by `xcp_master`'s DAQ recording, the `xcp_mcap_export` conversion tool and their unit tests; the `libxcp` library itself does not link mcap. For offline builds, set CMake's standard `FETCHCONTENT_SOURCE_DIR_MCAP` override to a locally extracted mcap source tree (must contain `cpp/mcap/include`).
+
 ## Run
 
 ```text
@@ -127,7 +129,35 @@ They depend only on other `include/libxcp` headers; `tests/transport_selection_s
 - `calunmark <module::name>`: remove a symbol from the calibration list.
 - `callist`: show the calibration list with per-symbol write support.
 - `save [path]`: write the project file described above.
+- `record start <path>`: start MCAP recording while DAQ sampling is running (path used verbatim, never overwrites an existing file, drops the oldest frame when the queue is full); see [MCAP recording and Foxglove conversion](#mcap-recording-and-foxglove-conversion) below.
+- `record stop`: stop recording, drain the queue and report written/dropped/channel statistics.
+- `record status`: show recording state, path and the number of frames pushed so far.
 - `help`, `quit`.
+
+## MCAP recording and Foxglove conversion
+
+In DAQ mode the `record` command writes event-channel observations (one event = a group of A2L-defined observable variables) to a self-describing `.mcap` file on a dedicated recorder thread. Frames cross from the DAQ decoder through a bounded queue (default 4096 frames): enqueueing is non-blocking and does no disk I/O; **when the queue is full the oldest frame is dropped and counted (lossy recording)**, so a slow disk never blocks DAQ decoding. This queue is independent of the UI preview queue.
+
+- `record start <path>`: only available with `--mode daq` while `watch` is actively sampling. The path is used verbatim relative to the current working directory: no directory creation, no extension appending, and **an existing file is never overwritten**. A duplicate start, an empty observation list, or a failure to resolve any variable's A2L metadata refuses the whole start (fail-closed: recording with missing metadata is not allowed). If the A2L text cannot be read or is empty, the attachment is skipped with a notice.
+- `record stop`: stops the recorder thread, drains the queue, writes the summary/footer, and reports statistics (frames written/dropped, channels created, disk error if any). When not recording it only prints a notice.
+- `record status`: reports recording state, path and the number of frames handed over by the main side so far; written/dropped/channel statistics are final at stop. If recording already stopped itself on a disk error, it tells you to run `record stop` to finalize and see the error.
+- `stop`, `disconnect`, `reconnect` and `quit` all finalize an active recording automatically (normal footer write) and report statistics. On a disk write error recording stops itself and truncates the file (no footer); the error text is surfaced via status/stop.
+
+What the recording contains (all three per sample):
+
+- **Raw ECU memory bytes + converted physical values + A2L memory metadata.** The message body uses the custom compact binary encoding `xcp-daq-frame` (layout version `xcp-daq-frame/1`, little-endian): the frame header carries DAQ list/ODT/timestamps/counter, and each variable stores flags, raw bytes, physical value and error text; invalid samples keep their raw bytes too.
+- One channel per ODT (lazily registered on the first frame; an ODT that never fires produces no channel), with topics like `event/3/daq/0/odt/1`; Channel.metadata carries `event_channel`/`daq_list`/`odt` plus A2L event metadata (name, short name, type, cycle, time unit, max DAQ list count).
+- One JSON Schema per channel: the order of `variables[]` is the decode key order; each variable records the address (raw ECU_ADDRESS, not multiplied by address granularity), address extension, data type, element width, byte order, dimensions, bit mask, conversion method (with unit), memory segment and physical limits, so values can be re-converted offline.
+- A file-level `Metadata` record (named `xcp_master.recording`) stores the tool, creation time, endpoint, A2L path, session facts (max_dto/address granularity/byte order/DAQ processor and resolution; null when a query fails) and the watched list; the A2L original text is stored as an `Attachment` (skipped when unreadable, noted in the metadata).
+- MCAP profile `xcp`, no compression, full summary/index; message logTime/publishTime are the host receive wall clock (nanoseconds), the XCP monotonic timestamp lives in the message body, and sequence increments independently per channel.
+
+The recording itself uses a custom binary encoding that Foxglove cannot decode. Convert it with the standalone `xcp_mcap_export` tool (sources in `tools/mcap_export/`, built with `LIBXCP_BUILD_TOOLS=ON`) into a JSON-encoded MCAP that Foxglove recognizes directly (physical values only, lean output):
+
+```powershell
+xcp_mcap_export recording.mcap recording_foxglove.mcap
+```
+
+The converted file contains flat JSON physical values; Schema `type` values are single strings (`number`/`boolean`/`string`/`array`) for Foxglove compatibility. Invalid samples are output as `null`, which is not declared in the Schema. JS Number represents integers exactly only when their absolute value is at most 2^53. See [tools/mcap_export/README.md](../mcap_export/README.md) for the converter usage, Foxglove open/Plot path examples and precision limits.
 
 ## UI layout and keyboard
 

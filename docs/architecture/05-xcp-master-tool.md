@@ -18,6 +18,7 @@
 | 测量 worker | `MeasurementSession` 的解码队列 | 解码 DTO、查路由、物理换算、回调 `MeasurementFrame` | 阻塞传输接收；在无锁保护下改 UI 模型 |
 | 帧输出辅助线程 | 采样批次投递 | 批量把新样本发布回 UI | 直接改共享视图状态 |
 | 辅助线程 | 连接健康监控、`watch_thread_` 周期轮询 | 定时观察、触发状态命令或采样帧 | 越过命令队列直接改连接控制面 |
+| MCAP 录制辅助线程 | `McapRecorder`（`record start` 后运行） | 从有界队列取出 DAQ 帧编码为 `xcp-daq-frame` 写入 MCAP 文件；`stop` 时收尾写 footer | 阻塞传输接收/测量 worker；在无锁保护下改 UI 模型 |
 
 **UI 模型只在 UI 线程读写。** 后台线程不“拿锁直接改一行”；它构造要发布的数据/闭包，再通过 `screen_->Post` 投到 UI 线程。视图为空或应用尚未进入 UI 循环（例如从工程文件预置）时，有些初始化路径会同步重建；运行期的刷新则走同一个 UI 线程序贯执行，避免与 F6/F7 等输入事件交错。异步刷新还需核对所属连接/代际，不能把旧会话的测量结果回填到新会话。
 
@@ -65,6 +66,17 @@ A2L 在工具中的路径是：本地文件或经 `UPLOAD` 得到的 ECU 数据 
 - 标定表单写入前若需要保存旧值，由工具层编排备份/写入/读回/恢复；这条业务路径不改变传输或核心测量的线程边界。
 - 数组样本只在完整转换成功后作为一份快照发布；失败时工具可以保留上一份**有效**快照并在界面标记陈旧，但核心 `MeasurementSample` 的 `valid=false` 仍表示这次失败，二者不能混为“新读到的好值”。
 - 工具的错误文本会区分 A2L 不可信、端点冲突、wire profile 未决等来源（详见 [传输层与 TCP/IP](02-transport-tcp-ip.md) 和 [A2L 模块](03-a2l-module.md)），不靠异常文本推断应使用哪种分帧。
+
+## 数据录制（MCAP）
+
+DAQ 模式下，测量 worker 在调用样本回调后把 `MeasurementFrame` 推入 `McapRecorder`
+的**有界队列**（默认 4096 帧，队列满时丢最旧帧并计数，不阻塞解码）；录制辅助线程
+取出帧编码为 `xcp-daq-frame/1` 写入 MCAP。每个录制事件（event channel / DAQ list /
+ODT）对应一个 MCAP Channel，带独立的 JSON Schema（`variables[]` 顺序即解码键序）。
+录制原件保存 ECU 内存原始字节（raw）+ 换算后物理值 + A2L 内存元数据，A2L 原文作为
+Attachment 保存；`stop`/断连/退出自动收尾写 footer。Foxglove 不能直接解码自定义编码
+原件，需经独立转换工具 `xcp_mcap_export` 转为 JSON 编码 MCAP。详见
+[tools/mcap_export/README.md](../../tools/mcap_export/README.md)。
 
 ## 主要故障边界
 

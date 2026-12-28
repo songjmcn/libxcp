@@ -570,6 +570,58 @@ if(LIBXCP_BUILD_TOOLS)
 endif()
 
 # ----------------------------------------------------------------------------
+# MCAP 录制与转换单元测试（设计 §8，
+# code-plan/xcp_master_MCAP录制与Foxglove转换_设计.md）：
+# 不依赖 LIBXCP_BUILD_TOOLS——直接编译 tools/ 下的录制器/转换器实现 TU，
+# mcap 纯头由根 CMake FetchContent 的 mcap::headers 提供
+# （仿 XcpMasterSymbolPolicyTest 先例）。
+# ----------------------------------------------------------------------------
+# mcap 实现宏纪律：每个 exe 恰好一个 MCAP_IMPLEMENTATION TU（上游 .inl
+# 定义非 inline，双实现 TU 必然重复符号）。录制测试 TU 自行定义该宏；
+# 转换测试由 mcap_json_convert.cpp 提供实现；故编入测试目标的
+# mcap_recorder.cpp 须经 XCP_MCAP_RECORDER_NO_MCAP_IMPL 关闭自身实现宏。
+# 源文件属性为目录作用域：只命中本目录两个测试目标，不影响 xcp_master。
+set_source_files_properties(
+        ${PROJECT_SOURCE_DIR}/tools/xcp_master/mcap_recorder.cpp
+        PROPERTIES COMPILE_DEFINITIONS XCP_MCAP_RECORDER_NO_MCAP_IMPL)
+
+add_executable(XcpMasterMcapRecorderTest
+        xcp_master_mcap_recorder_test.cpp
+        ${PROJECT_SOURCE_DIR}/tools/xcp_master/mcap_recorder.cpp)
+target_compile_features(XcpMasterMcapRecorderTest PRIVATE cxx_std_20)
+# 静态链接 mcap：中和 Windows dllimport（无实现宏的 TU 否则产生 __imp_ 引用）。
+target_compile_definitions(XcpMasterMcapRecorderTest PRIVATE "MCAP_PUBLIC=")
+target_include_directories(XcpMasterMcapRecorderTest PRIVATE
+        ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/include/vendor/nlohmann_json)
+target_link_libraries(XcpMasterMcapRecorderTest PRIVATE
+        libxcp::libxcp libxcp::a2l mcap::headers GTest::gtest libxcp_test_main
+        Threads::Threads)
+if(MSVC)
+  target_compile_options(XcpMasterMcapRecorderTest PRIVATE /utf-8)
+endif()
+gtest_discover_tests(XcpMasterMcapRecorderTest DISCOVERY_TIMEOUT 60)
+
+add_executable(XcpMcapExportTest
+        xcp_mcap_export_test.cpp
+        ${PROJECT_SOURCE_DIR}/tools/mcap_export/mcap_json_convert.cpp
+        # 录制器实现：用于生成转换测试的输入录制文件。
+        ${PROJECT_SOURCE_DIR}/tools/xcp_master/mcap_recorder.cpp)
+target_compile_features(XcpMcapExportTest PRIVATE cxx_std_20)
+# 静态链接 mcap：同上（mcap_recorder.cpp 在本目标内无实现宏）。
+target_compile_definitions(XcpMcapExportTest PRIVATE "MCAP_PUBLIC=")
+target_include_directories(XcpMcapExportTest PRIVATE
+        ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/include/vendor/nlohmann_json)
+target_link_libraries(XcpMcapExportTest PRIVATE
+        libxcp::libxcp libxcp::a2l mcap::headers GTest::gtest libxcp_test_main
+        Threads::Threads)
+if(MSVC)
+  target_compile_options(XcpMcapExportTest PRIVATE /utf-8)
+endif()
+gtest_discover_tests(XcpMcapExportTest DISCOVERY_TIMEOUT 60)
+
+# ----------------------------------------------------------------------------
 # 第二阶段提取（`code-plan/TCP_A2L与线路证据联合决策_两阶段计划.md` §5.3）：
 # 独立调用者 + 公共头自足性。
 # 依赖边界本身就是验收点：本目标**只**给出 `include/`，不提供

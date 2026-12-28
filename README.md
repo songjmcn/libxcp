@@ -134,7 +134,8 @@ libxcp/
 │   │   └── CMakeLists.txt      #     唯一动态库 libxcp_a2l（libxcp::a2l）：桥接+适配+上游 a2l 合成
 │   └── XCPlite/                #   git 子模块：Vector 的开源 XCP Slave（测试对手端）
 ├── tools/                      # 独立工具（LIBXCP_BUILD_TOOLS=ON，不进静态库）
-│   └── xcp_master/             #   A2L 浏览 + UDP/TCP 采样/标定 TUI（FTXUI）
+│   ├── xcp_master/             #   A2L 浏览 + UDP/TCP 采样/标定 TUI（FTXUI），DAQ 模式可 MCAP 录制
+│   └── mcap_export/            #   录制 MCAP → Foxglove 可识别 JSON 编码 MCAP（xcp_mcap_export）
 ├── tests/                      # 测试用例（GoogleTest）与测试设施
 │   ├── a2l_gen/gen_a2l.py      #   Python 黄金 A2L 生成器（ctest fixture）
 │   ├── data/a2l/               #   A2L 测试数据
@@ -241,6 +242,11 @@ TCP/UDP 传输层已按平台分文件，公共层不再出现任何原生 Socke
   另需 Python3
 - 构建 `tools/xcp_master` 时由 FetchContent 按固定 git 提交拉取 FTXUI（离线用
   `FETCHCONTENT_SOURCE_DIR_FTXUI`）；该依赖不进 `thirdparty/`
+- MCAP 录制/转换依赖 foxglove/mcap C++ v2.2.0（纯头文件），`LIBXCP_BUILD_TOOLS`
+  或 `LIBXCP_BUILD_TESTS` 任一开启时由 FetchContent 以 **URL tarball + SHA256**
+  拉取，**不是 git 子模块、不入库 `thirdparty/`、不链接进 `libxcp` 主库**；离线
+  构建用 `FETCHCONTENT_SOURCE_DIR_MCAP` 指定本地源码（详见
+  [tools/mcap_export/README.md](tools/mcap_export/README.md)）
 
 ### 3.2 Release 编译（推荐）
 
@@ -291,7 +297,7 @@ cmake --build cmake-build-debug --target clean
 | 开关 | 默认 | 作用 |
 |------|------|------|
 | `LIBXCP_BUILD_TESTS` | **ON** | GoogleTest 单测/集成测试（ctest 套件） |
-| `LIBXCP_BUILD_TOOLS` | OFF | 构建 `tools/`（`xcp_master` TUI）；不联动 EXAMPLES / XCPlite |
+| `LIBXCP_BUILD_TOOLS` | OFF | 构建 `tools/`（`xcp_master` TUI + `xcp_mcap_export` 转换工具）；不联动 EXAMPLES / XCPlite |
 | `LIBXCP_BUILD_XCPLITE_SLAVE` | OFF | 构建 XCPlite 回环 Slave（L3 集成测试载体） |
 | `LIBXCP_BUILD_EXAMPLES` | OFF | 构建 `examples/`；开启时自动跟随打开 `LIBXCP_BUILD_XCPLITE_SLAVE`（无需手工同开两门） |
 | `LIBXCP_ENABLE_LOG` | **OFF** | 启用 `LIBXCP_LOG_INFO/WARNING/ERROR`；ON 时要求 C++20 格式化能力与 glog 0.7.1+ |
@@ -388,6 +394,11 @@ ctest --test-dir cmake-build-release -C Release --output-on-failure
   `ExampleCppDemoCalibration`、`ExampleXcpIntegrationDemo*` 系列；
 - **工具 CLI 冒烟**（`LIBXCP_BUILD_TOOLS=ON`）：`XcpMasterTool*` 系列，覆盖
   `--help`、配置文件互斥参数、传输推断与参数拒绝；
+- **MCAP 录制与转换**（随 `LIBXCP_BUILD_TESTS=ON` 默认可用，不依赖
+  `LIBXCP_BUILD_TOOLS`）：`XcpMasterMcapRecorderTest`（编解码往返、录制读回、
+  元数据/附件保真、队列淘汰、失败关闭）与 `XcpMcapExportTest`（Channel 与消息
+  身份保留、物理值往返、单类型 Schema 推断、Metadata/Attachment 复制、坏输入
+  失败关闭）；
 - **A2L 专项**（随 `LIBXCP_BUILD_TESTS=ON` 默认可用）：`A2lSmoke`、`A2lGolden`
   （黄金回归）、`A2lE2E`（端到端）、适配器单测（目标 `MeasurementAdapterTest`）、
   `ParseLargeFileUnderBudget`（性能基线）、`A2lIsolation`（依赖隔离静态门禁）；
@@ -639,7 +650,13 @@ xcp_master (--a2l <path> | -c/--config <file>) [--host <IPv4> --port <1..65535>]
   拒绝；写操作需显式确认并回读；不自动执行 Seed&Key；DAQ 数组仅限已验证的
   XCPlite 兼容 profile 与单 Entry/单 DTO 固定一维测量。
 
-详细行为、工程文件格式与限制见 [tools/xcp_master/README.md](tools/xcp_master/README.md)（中文说明；英文原版见 [README_en.md](tools/xcp_master/README_en.md)）。
+DAQ 模式下可录制 MCAP：`record start <path>`（DAQ 采样运行时）、`record stop`、
+`record status`。录制原件使用自定义二进制编码 `xcp-daq-frame/1`，逐样本保留 ECU
+内存原始字节（raw）+ 换算后物理值 + A2L 内存元数据（含 A2L 原文 Attachment）；
+Foxglove 不能直接解码该原件，需经独立转换工具 `xcp_mcap_export` 转成 JSON 编码
+MCAP 后再打开并绘图。
+
+详细行为、工程文件格式与限制见 [tools/xcp_master/README.md](tools/xcp_master/README.md)（中文说明；英文原版见 [README_en.md](tools/xcp_master/README_en.md)）。MCAP 录制编码布局、元数据与 Schema 规则、转换工具用法与 Foxglove 绘图路径见 [tools/mcap_export/README.md](tools/mcap_export/README.md)。
 
 ## 8. 公开头文件
 

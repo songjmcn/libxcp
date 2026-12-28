@@ -12,7 +12,8 @@
 
 | 目标 | 角色 | 覆盖的装配路径 |
 | --- | --- | --- |
-| `xcp_master` | 交互式 TUI 工具 | `XcpMaster` + 传输选择 + A2L + 测量/标定命令，另见 [05 工具](05-xcp-master-tool.md) |
+| `xcp_master` | 交互式 TUI 工具 | `XcpMaster` + 传输选择 + A2L + 测量/标定命令，DAQ 模式可 MCAP 录制，另见 [05 工具](05-xcp-master-tool.md) |
+| `xcp_mcap_export` | MCAP 转换工具 | 录制原件（`xcp-daq-frame`）→ Foxglove 可识别 JSON 编码 MCAP |
 | `xcp_master_tcp` | TCP 主站命令行示例 | TCP 端点/profile、测量、显式标定写入与回读；可自动拉起或连接外部从站 |
 | `xcp_master_udp` / `cpp_demo` | UDP 主站示例与官方示例对手 | UDP 路径；也供 `measurement_demo` 对接 |
 | `measurement_demo` | 测量示例 | ECU `UPLOAD` 取 A2L → `A2lBridge` → `A2lMeasurementDatabase` → `MeasurementSession` |
@@ -32,6 +33,7 @@
 | `A2lSmoke` / `A2lGolden` / `A2lE2E` / `A2lIsolation` | 生成/金样 A2L、UDP 测试从站、CMake 检查 | 解析与映射；字节级兼容；真实上传/测量路径；核心不反向包含 A2L |
 | `XcpliteIntegration`、`XcpliteV12InteropTest`、`XcpV15AlignmentInteropTest` | 本地环回上的真实从站 | 连接/会话与从站的真实互操作，覆盖旧版本与传输层对齐 |
 | `XcpMasterWiring` | Python pty + 两个真实从站 | 工具端到端接线：输入事件、连接、观测与断开；键序列/屏幕状态属于独立回归 |
+| `XcpMasterMcapRecorderTest` / `XcpMcapExportTest` | MCAP 读写与编解码器 | 录制原件保真、队列淘汰、失败关闭；转换身份保留、物理值往返、单类型 Schema 推断 |
 | `sanitize-thread`（ThreadSanitizer） | 同一套核心单测和工具接线可执行目标 | 命令/传输/测量线程共享状态的数据竞争验证；不是新的功能测试层 |
 
 ### 为什么有 fake socket 又有真实从站
