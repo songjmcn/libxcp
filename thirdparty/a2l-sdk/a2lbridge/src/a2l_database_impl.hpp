@@ -16,7 +16,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "a2l_dto_map.hpp"
+#include "a2l_mapping.hpp"
 #include "libxcp/a2l/ia2l_database.hpp"
 
 namespace calmcar::xcp::a2l::detail {
@@ -37,8 +37,8 @@ public:
     /// @param leaf_warnings 叶子解析产生的不可证拒绝告警（16-B，随快照发布）
     /// @param memory_segments MEMORY_SEGMENT地址范围与PAGE静态权限事实
     A2lDatabaseImpl(
-        std::vector<liba2l::SymbolDto> dtos,
-        std::vector<liba2l::StructInfoDto> structs,
+        std::vector<SymbolSnapshot> dtos,
+        std::vector<StructInfoSnapshot> structs,
         std::unordered_map<std::string, RecordLayoutInfo> record_layouts,
         std::vector<SymbolInfo> leaf_symbols,
         std::vector<LoadWarning> leaf_warnings,

@@ -17,6 +17,8 @@
 #include "libxcp/a2l/a2l_result.hpp"
 #include "libxcp/a2l/a2l_types.hpp"
 
+#include "libxcp/a2l/a2l_export.h"
+
 namespace calmcar::xcp::a2l {
 
 /**
@@ -47,7 +49,7 @@ struct RecordLayoutInfo {
  * @param info 元数据快照
  * @return 不可执行时返回 InvalidLayout 错误（禁止按字节数组猜测）
  */
-[[nodiscard]] Result<void> CheckRecordLayoutExecutable(
+[[nodiscard]] LIBXCP_A2L_API Result<void> CheckRecordLayoutExecutable(
     const RecordLayoutInfo& info) noexcept;
 
 }  // namespace calmcar::xcp::a2l

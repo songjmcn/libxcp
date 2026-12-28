@@ -9,7 +9,7 @@
 ```cmake
 target_link_libraries(my_app PRIVATE
     libxcp::libxcp
-    libxcp::a2lbridge
+    libxcp::a2l
 )
 ```
 

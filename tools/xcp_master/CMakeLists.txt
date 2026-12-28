@@ -15,7 +15,7 @@ FetchContent_MakeAvailable(ftxui)
 add_executable(xcp_master main.cpp)
 target_compile_features(xcp_master PRIVATE cxx_std_20)
 target_link_libraries(xcp_master PRIVATE
-  libxcp::libxcp libxcp::a2lbridge libxcp_measurement_adapter
+  libxcp::libxcp libxcp::a2l
   ftxui::ftxui)
 # nlohmann/json 以纯头文件 vendor 入库（include/vendor/nlohmann_json），
 # 不走 FetchContent；此处只暴露头文件搜索路径（PRIVATE，不外泄给使用方）。
@@ -27,7 +27,10 @@ if(MSVC)
   target_compile_options(xcp_master PRIVATE /utf-8)
 endif()
 
-# A2L bridge loads liba2l at runtime; keep the runtime library beside the tool.
+# libxcp_a2l is the single A2L shared library; keep it beside the tool at runtime.
+
+# 运行期寻址：唯一 A2L 动态库 libxcp_a2l 复制到可执行文件同目录（Windows 无 RPATH）
 add_custom_command(TARGET xcp_master POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          "$<TARGET_FILE:liba2l::liba2l>" "$<TARGET_FILE_DIR:xcp_master>")
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:libxcp::a2l>"
+                "$<TARGET_FILE_DIR:xcp_master>")

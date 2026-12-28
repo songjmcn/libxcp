@@ -1,0 +1,52 @@
+classDiagram
+    direction LR
+
+    class A2lBridge {
+        <<facade / owner>>
+        +Load()
+        +LoadAsync()
+        +Database()
+        +XcpInfo()
+        +CreateDaqLayout()
+        +CreateDaqLayoutFromLedger()
+    }
+    class IA2lDatabase {
+        <<interface>>
+        +Find()
+        +Search()
+        +Count()
+        +ByteSizeOf()
+        +ToPhysical()
+        +FromPhysical()
+    }
+    class IDaqLayout {
+        <<interface>>
+    }
+    class IfDataXcpInfo {
+        <<value snapshot>>
+    }
+    class A2lMeasurementDatabase {
+        <<adapter>>
+    }
+    class EventBoundMeasurementDatabase {
+        <<adapter 装饰器>>
+    }
+    class IMeasurementDatabase {
+        <<interface>>
+        +Find()
+        +ToPhysical()
+        +ToPhysicalElement()
+    }
+    class MeasurementRuntimeProfile {
+        <<核心运行时取证>>
+    }
+
+    A2lBridge --> IA2lDatabase : 发布只读视图
+    A2lBridge ..> IDaqLayout : 创建并返回
+    A2lBridge ..> IfDataXcpInfo : XcpInfo() 返回快照
+    A2lMeasurementDatabase ..|> IMeasurementDatabase
+    A2lMeasurementDatabase --> IA2lDatabase : const& 非拥有
+    EventBoundMeasurementDatabase ..|> IMeasurementDatabase
+    EventBoundMeasurementDatabase --> IMeasurementDatabase : 包装 inner 非拥有
+    note for IMeasurementDatabase "由调用方注入 A2lMeasurementDatabase 等实现"
+    note for MeasurementRuntimeProfile "核心自由函数 Build/Apply，A2L-free；调用方从 A2L 事件填入 DaqEventExpectation"

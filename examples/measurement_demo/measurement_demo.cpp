@@ -74,7 +74,8 @@
 #endif
 
 #include <a2l/a2l_measurement_database.hpp>
-#include <a2l/measurement_runtime_profile.hpp>
+#include <a2l/event_bound_measurement_database.hpp>
+#include <libxcp/measurement/measurement_runtime_profile.hpp>
 
 #include "demo_process.hpp"
 
@@ -585,9 +586,9 @@ bool ParseUnsignedToken(std::string_view token, std::uint64_t& value) {
 }
 
 /// @brief 从上传 A2L 的 EVENT 声明提取名字、通道、周期和单位；拒绝坏行。
-std::optional<std::vector<A2lEventMetadata>> ResolveA2lEvents(
+std::optional<std::vector<DaqEventExpectation>> ResolveA2lEvents(
     std::string_view a2l) {
-    std::vector<A2lEventMetadata> events;
+    std::vector<DaqEventExpectation> events;
     std::istringstream input{std::string(a2l)};
     std::string line;
     while (std::getline(input, line)) {
@@ -636,7 +637,7 @@ std::optional<std::vector<A2lEventMetadata>> ResolveA2lEvents(
         }
         // A2L `DAQ`/`STIM`/`DAQ_STIM` 对应 EventType 1/2/3；完整保留容量，
         // 否则默认构造的 max_daq_list=0 会错误拒绝有效的动态 DAQ 事件。
-        events.push_back(A2lEventMetadata{
+        events.push_back(DaqEventExpectation{
             std::move(long_name), std::move(short_name),
             static_cast<std::uint16_t>(channel),
             static_cast<std::uint8_t>(cycle), static_cast<std::uint8_t>(unit),
@@ -1147,8 +1148,8 @@ int main(int argc, char** argv) {
             return 2;
         }
 
-        std::optional<A2lEventMetadata> fallback_event;
-        for (const A2lEventMetadata& event : *parsed_events) {
+        std::optional<DaqEventExpectation> fallback_event;
+        for (const DaqEventExpectation& event : *parsed_events) {
             if (event.name != opt.event && event.short_name != opt.event) {
                 continue;
             }
@@ -1190,8 +1191,8 @@ int main(int argc, char** argv) {
             }
         }
 
-        std::map<std::uint16_t, A2lEventMetadata> events_by_channel;
-        for (const A2lEventMetadata& event : *parsed_events) {
+        std::map<std::uint16_t, DaqEventExpectation> events_by_channel;
+        for (const DaqEventExpectation& event : *parsed_events) {
             const auto [it, inserted] =
                 events_by_channel.emplace(event.channel, event);
             if (!inserted && (it->second.time_cycle != event.time_cycle ||
@@ -1216,7 +1217,7 @@ int main(int argc, char** argv) {
             bound_channels.insert(
                 static_cast<std::uint16_t>(*distinct.begin()));
         }
-        std::vector<A2lEventMetadata> bound_events;
+        std::vector<DaqEventExpectation> bound_events;
         for (const std::uint16_t channel : bound_channels) {
             const auto event = events_by_channel.find(channel);
             if (event == events_by_channel.end()) {

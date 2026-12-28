@@ -17,7 +17,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "a2l_dto_map.hpp"
+#include "a2l_mapping.hpp"
 
 namespace calmcar::xcp::a2l::detail {
 namespace {
@@ -102,12 +102,12 @@ constexpr char kKeySep = '\x1F';
 /// @brief 解析上下文：类型注册表 + 输出累加器。
 struct LayoutContext {
     /// @brief TYPEDEF_STRUCTURE 注册表（module\x1Fname → DTO）
-    std::unordered_map<std::string, const liba2l::StructInfoDto*> structs;
+    std::unordered_map<std::string, const StructInfoSnapshot*> structs;
     /// @brief TYPEDEF_MEASUREMENT 注册表（module\x1Fname → DTO）
-    std::unordered_map<std::string, const liba2l::TypedefMeasurementDto*>
+    std::unordered_map<std::string, const TypedefMeasurementSnapshot*>
         measurements;
     /// @brief TYPEDEF_CHARACTERISTIC 注册表（module\x1Fname → DTO）
-    std::unordered_map<std::string, const liba2l::TypedefCharacteristicDto*>
+    std::unordered_map<std::string, const TypedefCharacteristicSnapshot*>
         characteristics;
     std::vector<SymbolInfo> leaves;     ///< 输出叶子
     std::vector<LoadWarning> warnings;  ///< 输出告警
@@ -160,7 +160,7 @@ struct InstanceEventLists {
  * @return 组装好的叶子（宽度/换算/边界取自 tm；寻址取自实例+偏移）
  */
 [[nodiscard]] SymbolInfo MakeScalarLeaf(
-    const liba2l::TypedefMeasurementDto& tm, const std::string& inst_name,
+    const TypedefMeasurementSnapshot& tm, const std::string& inst_name,
     std::uint64_t base_address, std::uint8_t address_extension,
     bool instance_read_write, const std::string& ref_memory_segment,
     const std::string& member_path, std::uint64_t byte_offset,
@@ -233,7 +233,7 @@ struct InstanceEventLists {
  * @return 仅可证明的VALUE标量或单FIX_AXIS_PAR_DIST CURVE时返回true
  */
 [[nodiscard]] bool MakeCharacteristicLeaf(
-    const liba2l::TypedefCharacteristicDto& tc, const std::string& inst_name,
+    const TypedefCharacteristicSnapshot& tc, const std::string& inst_name,
     std::uint64_t base_address, std::uint8_t address_extension,
     bool instance_read_write, const std::string& ref_memory_segment,
     const std::string& member_path, std::uint64_t byte_offset,
@@ -242,9 +242,9 @@ struct InstanceEventLists {
     if (output == nullptr || reason == nullptr || total_bytes_out == nullptr) {
         return false;
     }
-    if (tc.record_layout_kind != liba2l::RecordLayoutKindDto::kPlainScalar ||
+    if (tc.record_layout_kind != RecordLayoutKindSnapshot::kPlainScalar ||
         tc.record_layout_name.empty() || tc.element_size_bytes == 0 ||
-        tc.data_type == liba2l::AsamDataTypeDto::kUnknown) {
+        tc.data_type == AsamDataTypeSnapshot::kUnknown) {
         *reason =
             "TYPEDEF_CHARACTERISTIC RECORD_LAYOUT/FNC_VALUES类型或宽度不可证";
         return false;
@@ -256,22 +256,22 @@ struct InstanceEventLists {
     }
 
     std::uint64_t element_count = 1;
-    if (tc.characteristic_type == liba2l::CharacteristicTypeDto::kValue) {
+    if (tc.characteristic_type == CharacteristicTypeSnapshot::kValue) {
         if (!tc.axis_descriptions.empty() || !tc.matrix_dim.empty() ||
             member_count != 1) {
             *reason = "VALUE仅支持无维度标量成员";
             return false;
         }
     } else if (tc.characteristic_type ==
-               liba2l::CharacteristicTypeDto::kCurve) {
+               CharacteristicTypeSnapshot::kCurve) {
         if (!tc.matrix_dim.empty() || member_count != 1 ||
             tc.axis_descriptions.size() != 1) {
             *reason = "CURVE仅支持单轴、非数组实例成员";
             return false;
         }
-        const liba2l::TypedefAxisDescrDto& axis = tc.axis_descriptions.front();
+        const TypedefAxisDescrSnapshot& axis = tc.axis_descriptions.front();
         constexpr std::uint64_t kMaxFixedCurvePoints = 4096;
-        if (axis.axis_type != liba2l::AxisTypeDto::kFixAxis ||
+        if (axis.axis_type != AxisTypeSnapshot::kFixAxis ||
             !axis.has_fix_axis_par_dist || axis.fix_axis_points == 0 ||
             axis.fix_axis_points > kMaxFixedCurvePoints ||
             axis.max_axis_points != axis.fix_axis_points ||
@@ -315,8 +315,8 @@ struct InstanceEventLists {
         dimension.byte_stride = tc.element_size_bytes;
         info.dimensions.push_back(dimension);
     }
-    if (tc.characteristic_type == liba2l::CharacteristicTypeDto::kCurve) {
-        const liba2l::TypedefAxisDescrDto& axis = tc.axis_descriptions.front();
+    if (tc.characteristic_type == CharacteristicTypeSnapshot::kCurve) {
+        const TypedefAxisDescrSnapshot& axis = tc.axis_descriptions.front();
         FixedCurveAxisInfo fixed_axis;
         fixed_axis.offset = axis.fix_axis_offset;
         fixed_axis.distance = axis.fix_axis_distance;
@@ -345,7 +345,7 @@ struct InstanceEventLists {
  * @param leaf_budget_left 本实例剩余叶子预算（按引用递减）
  * @param instance_events 所属 INSTANCE 的 DAQ 事件四表（递归保持不变）
  */
-void ExpandStruct(LayoutContext& ctx, const liba2l::StructInfoDto& st,
+void ExpandStruct(LayoutContext& ctx, const StructInfoSnapshot& st,
                   const std::string& inst_name, std::uint64_t base_address,
                   std::uint8_t address_extension, bool instance_read_write,
                   const std::string& ref_memory_segment,
@@ -369,18 +369,18 @@ void ExpandStruct(LayoutContext& ctx, const liba2l::StructInfoDto& st,
 
     // 成员按 offset 升序展开（BuildStructureInfo 按名排序，这里换到布局序，
     // 使预算截断落在"布局尾部"而非名字尾部，可预期）
-    std::vector<const liba2l::StructMemberDto*> members;
+    std::vector<const StructMemberSnapshot*> members;
     members.reserve(st.members.size());
-    for (const liba2l::StructMemberDto& m : st.members) {
+    for (const StructMemberSnapshot& m : st.members) {
         members.push_back(&m);
     }
     std::sort(
         members.begin(), members.end(),
-        [](const liba2l::StructMemberDto* a, const liba2l::StructMemberDto* b) {
+        [](const StructMemberSnapshot* a, const StructMemberSnapshot* b) {
             return a->address_offset < b->address_offset;
         });
 
-    for (const liba2l::StructMemberDto* m : members) {
+    for (const StructMemberSnapshot* m : members) {
         const std::string path = prefix + "." + m->name;
         if (m->typedef_name.empty()) {
             Reject(ctx, st.module_name, path,
@@ -408,7 +408,7 @@ void ExpandStruct(LayoutContext& ctx, const liba2l::StructInfoDto& st,
 
         // ① 标量成员：引用 TYPEDEF_MEASUREMENT
         if (scalar_it != ctx.measurements.end()) {
-            const liba2l::TypedefMeasurementDto& tm = *scalar_it->second;
+            const TypedefMeasurementSnapshot& tm = *scalar_it->second;
             if (tm.element_size_bytes == 0) {
                 Reject(ctx, st.module_name, path,
                        "成员类型 " + m->typedef_name +
@@ -486,7 +486,7 @@ void ExpandStruct(LayoutContext& ctx, const liba2l::StructInfoDto& st,
         // ③ 结构成员：引用 TYPEDEF_STRUCTURE（递归）
         auto struct_it = ctx.structs.find(ref_key);
         if (struct_it != ctx.structs.end()) {
-            const liba2l::StructInfoDto& child = *struct_it->second;
+            const StructInfoSnapshot& child = *struct_it->second;
             std::uint64_t child_size = child.size_bytes;
             std::uint64_t total_bytes = 0;
             if (child_size == 0 || !MulU64(child_size, count, &total_bytes)) {
@@ -541,28 +541,28 @@ void ExpandStruct(LayoutContext& ctx, const liba2l::StructInfoDto& st,
 }  // namespace
 
 StructureLayoutResult BuildStructureLeaves(
-    const std::vector<liba2l::StructInfoDto>& typedef_structs,
-    const std::vector<liba2l::StructInfoDto>& instances,
-    const std::vector<liba2l::TypedefMeasurementDto>& typedefs,
-    const std::vector<liba2l::TypedefCharacteristicDto>&
+    const std::vector<StructInfoSnapshot>& typedef_structs,
+    const std::vector<StructInfoSnapshot>& instances,
+    const std::vector<TypedefMeasurementSnapshot>& typedefs,
+    const std::vector<TypedefCharacteristicSnapshot>&
         typedef_characteristics) {
     StructureLayoutResult result;
     LayoutContext ctx;
     ctx.structs.reserve(typedef_structs.size());
-    for (const liba2l::StructInfoDto& st : typedef_structs) {
+    for (const StructInfoSnapshot& st : typedef_structs) {
         // 同名 TYPEDEF 以先到为准（SDK 快照已按 MODULE,名排序，稳定）
         ctx.structs.emplace(TypeKey(st.module_name, st.name), &st);
     }
     ctx.measurements.reserve(typedefs.size());
-    for (const liba2l::TypedefMeasurementDto& tm : typedefs) {
+    for (const TypedefMeasurementSnapshot& tm : typedefs) {
         ctx.measurements.emplace(TypeKey(tm.module_name, tm.name), &tm);
     }
     ctx.characteristics.reserve(typedef_characteristics.size());
-    for (const liba2l::TypedefCharacteristicDto& tc : typedef_characteristics) {
+    for (const TypedefCharacteristicSnapshot& tc : typedef_characteristics) {
         ctx.characteristics.emplace(TypeKey(tc.module_name, tc.name), &tc);
     }
 
-    for (const liba2l::StructInfoDto& inst : instances) {
+    for (const StructInfoSnapshot& inst : instances) {
         if (!inst.is_instance) {
             continue;
         }
@@ -576,7 +576,7 @@ StructureLayoutResult BuildStructureLeaves(
                        " 不存在，实例无叶子");
             continue;
         }
-        const liba2l::StructInfoDto& st = *it->second;
+        const StructInfoSnapshot& st = *it->second;
         // 实例级 MATRIX_DIM（批次18，16-B）：结构体数组实例逐元素展开为
         // name[0..count-1]，元素步长 = TYPEDEF SIZE（与成员结构数组同一
         // 线性索引口径，INDEX_MAP 不解析）。count=1/无维度 → 单实例直展开。

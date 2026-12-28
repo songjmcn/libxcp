@@ -1,21 +1,22 @@
 // =============================================================================
 // if_data_xcp_impl.cpp —— IF_DATA XCP 领域装配（§4.3 / §6.3-A）
 //
-// SDK IfDataXcpDto/DaqListDto → 领域 IfDataXcpInfo 的组装入口；
+// SDK IfDataXcpSnapshot/DaqListSnapshot → 领域 IfDataXcpInfo 的组装入口；
 // 具体字段映射复用 a2l_dto_map.cpp，本文件负责“提取是否成功”的判定语义。
 // =============================================================================
 
 #include <string>
 #include <vector>
 
-#include "a2l_dto_map.hpp"
+#include "a2l_loader.hpp"
+#include "a2l_mapping.hpp"
 #include "libxcp/a2l/if_data_xcp.hpp"
 
 namespace calmcar::xcp::a2l {
 namespace detail {
 
 /**
- * @brief 由 SDK 快照组装 IF_DATA XCP 领域信息（声明见 a2l_dto_map.hpp）
+ * @brief 由 SDK 快照组装 IF_DATA XCP 领域信息（声明见 a2l_mapping.hpp）
  * @param doc 已加载完成的 SDK 文档对象
  * @param require_if_data_xcp 缺失/歧义时是否判为错误（LoadOptions 透传）
  * @return 成功：ok==true 且 transports/protocol_layer 就绪；
@@ -23,17 +24,17 @@ namespace detail {
  *         active_module，B-17）时返回 ok==false 的空结构；
  *         失败：结构化 Error（Phase::Load）。
  */
-Result<IfDataXcpInfo> BuildIfDataXcp(liba2l::IDoc& doc,
+Result<IfDataXcpInfo> BuildIfDataXcp(A2lLoader& doc,
                                      bool require_if_data_xcp) {
     IfDataXcpInfo info;
-    liba2l::IfDataXcpDto dto;
-    const liba2l::ErrorCode found = doc.GetIfDataXcp(&dto);
-    if (found == liba2l::ErrorCode::kAmbiguousName) {
+    IfDataXcpSnapshot dto;
+    const ErrorCode found = doc.GetIfDataXcp(&dto);
+    if (found == ErrorCode::AmbiguousName) {
         // B-17：多 MODULE 同时声明 IF_DATA XCP 且未指定 active_module ——
         // 绝不静默取首个（SDK 已置 dto.ambiguous）
         if (require_if_data_xcp) {
             Error e =
-                MapSdkError(liba2l::ErrorCode::kAmbiguousName, Phase::Load,
+                MapSdkError(ErrorCode::AmbiguousName, Phase::Load,
                             "多个 MODULE 声明 IF_DATA XCP，需通过 "
                             "LoadOptions::active_module 显式选择（B-17）");
             e.module = dto.module_name;
@@ -45,17 +46,17 @@ Result<IfDataXcpInfo> BuildIfDataXcp(liba2l::IDoc& doc,
         info.last_error = "多个 MODULE 声明 IF_DATA XCP，按选项放行（B-17）";
         return info;
     }
-    if (found == liba2l::ErrorCode::kNotFound) {
+    if (found == ErrorCode::NotFound) {
         if (require_if_data_xcp) {
             return MapSdkError(
-                liba2l::ErrorCode::kParseFailed, Phase::Load,
+                ErrorCode::ParseFailed, Phase::Load,
                 "A2L 中未找到 IF_DATA XCP 段（require_if_data_xcp）");
         }
         info.ok = false;
         info.last_error = "IF_DATA XCP 缺失，按选项放行";
         return info;
     }
-    if (found != liba2l::ErrorCode::kOk) {
+    if (found != ErrorCode::Ok) {
         return MapSdkError(found, Phase::Load, "读取 IF_DATA XCP 失败");
     }
 
@@ -66,7 +67,7 @@ Result<IfDataXcpInfo> BuildIfDataXcp(liba2l::IDoc& doc,
 
     // XCP vs XCPplus 同参数差异（§6.3-A Info 级，批次10）
     info.plus_conflicts.reserve(dto.plus_conflicts.size());
-    for (const liba2l::XcpPlusConflictDto& c : dto.plus_conflicts) {
+    for (const XcpPlusConflictSnapshot& c : dto.plus_conflicts) {
         XcpPlusConflict conflict;
         conflict.parameter = c.parameter;
         conflict.xcp_value = c.xcp_value;
@@ -76,10 +77,10 @@ Result<IfDataXcpInfo> BuildIfDataXcp(liba2l::IDoc& doc,
 
     // DAQ 能力：批次10 起 SDK 导出完整 DAQ 能力块；无能力块的旧样本
     // 退回"以预定义列表存在性推导 static_supported"的保守策略。
-    std::vector<liba2l::DaqListDto> lists;
-    const liba2l::ErrorCode list_rc = doc.ListDaqLists(&lists);
-    if (list_rc != liba2l::ErrorCode::kOk &&
-        list_rc != liba2l::ErrorCode::kNotFound) {
+    std::vector<DaqListSnapshot> lists;
+    const ErrorCode list_rc = doc.ListDaqLists(&lists);
+    if (list_rc != ErrorCode::Ok &&
+        list_rc != ErrorCode::NotFound) {
         return MapSdkError(list_rc, Phase::Load, "读取 DAQ 列表失败");
     }
     DaqInfo daq;
@@ -89,7 +90,7 @@ Result<IfDataXcpInfo> BuildIfDataXcp(liba2l::IDoc& doc,
         daq.static_supported = !lists.empty();
         daq.max_daq = static_cast<std::uint16_t>(lists.size());
     }
-    for (const liba2l::DaqListDto& l : lists) {
+    for (const DaqListSnapshot& l : lists) {
         info.static_daq_lists.push_back(ConvertDaqList(l));
     }
     info.daq = daq;
@@ -97,8 +98,8 @@ Result<IfDataXcpInfo> BuildIfDataXcp(liba2l::IDoc& doc,
     // 事件通道（批次10）：原始码透传 + 用 DAQ_LIST 的 EVENT_FIXED 反查
     // 该事件要 START 的 DAQ LIST 号
     info.event_channels.reserve(dto.events.size());
-    for (const liba2l::EventChannelDto& e : dto.events) {
-        info.event_channels.push_back(ConvertEventDto(e));
+    for (const EventChannelSnapshot& e : dto.events) {
+        info.event_channels.push_back(ConvertEventSnapshot(e));
     }
     for (EventChannelInfo& ev : info.event_channels) {
         for (const DaqListLayout& list : info.static_daq_lists) {

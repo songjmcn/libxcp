@@ -296,6 +296,8 @@ target_sources(libxcp PRIVATE
         src/daq/daq_timestamp.cpp
         src/measurement/measurement_planner.cpp
         src/measurement/measurement_session.cpp
+        # 运行时画像（从站取证 → DTO 布局/能力 → 会话），A2L-free 核心组件
+        src/measurement/measurement_runtime_profile.cpp
         # 第二阶段提取：A2L 对齐证据（受限扫描 + 双源核对）。
         src/a2l_tcp_alignment.cpp
         # 第二阶段提取：CLI/A2L 传输层选择解析（§8.1 规则）。
@@ -396,10 +398,10 @@ install(DIRECTORY include/libxcp
 # A2L 桥接层（必编组件；见 code-plan/A2L_集成_a2llib选型与适配层详细设计_R4.md）
 #
 # A2L 栈随主工程无条件构建：thirdparty/a2l-sdk 作为子目录直接编入主工程树
-# （add_subdirectory），无需开关、无需先跑 build-sdk.ps1 生成"准备根"、无需
-# 指定任何路径变量。a2l-sdk 工程自身产出 uchardet 桩 → 上游 a2l(static)
-# → liba2l(SHARED) → libxcp_a2lbridge(static)，其 ALIAS 目标
-# liba2l::liba2l / libxcp::a2lbridge 在主树直接可见，tests/examples 直接消费。
+# （add_subdirectory），无需开关、无需指定任何路径变量。a2l-sdk 工程自身产出
+# uchardet 桩 → 上游 a2l(static) → a2lbridge/adapter(OBJECT) → 唯一动态库
+# libxcp_a2l（ALIAS libxcp::a2l，桥接+适配+上游 a2l/Boost 整体吞入），
+# tests/examples 直接消费 libxcp::a2l。旧 liba2l DTO 中间层已删除。
 #
 # Boost 因此成为硬依赖（configure 期解析）：优先用用户显式传入的
 # -DBoost_DIR=<...>/cmake/Boost-<ver>；未传入时按 C:\boost、BOOST_ROOT 环境变量
@@ -407,7 +409,7 @@ install(DIRECTORY include/libxcp
 # Linux/macOS 走系统 Boost 或用户 -DBoost_DIR，Windows 本机约定
 # C:\boost\lib\cmake\Boost-*。
 #
-# build-sdk.ps1 保留为独立 SDK 开发入口（预构建产物场景），不再是主树前置步骤。
+# build-sdk.ps1 独立 SDK 入口已删除，a2l-sdk 只作为主树必编子目录。
 # ----------------------------------------------------------------------------
 
 # --- Boost 自动发现 ---------------------------------------------------------
@@ -442,25 +444,42 @@ endif()
 # CONFIG 模式 + NO_CMAKE_ENVIRONMENT_PATH：只认显式 -DBoost_DIR 与上述搜索
 # 提示，忽略 vcpkg 等环境注入的 Boost_ROOT，避免误选缺 locale/process 组件
 # 的发行版（本机实测 vcpkg 全局集成会劫持裸 find_package）。
-find_package(Boost CONFIG COMPONENTS locale filesystem process
+# B8 整改：版本区间 [1.86.0, 1.87.0)。依据：三平台 CI（.github/workflows/
+# linux.yml、macos.yml、msbuild.yml 的 BOOST_VERSION）、本机 macOS、Linux 验证
+# 容器与 Windows VM 全部固定 Boost 1.86.0；项目口径即三平台统一 1.86.0
+# （macos.yml 注释：brew 漂移版本的 locale/filesystem ABI 差异只在运行时
+# 暴露）。下限取已验证版本，上限排除未验证的漂移版本；与 thirdparty/a2l-sdk
+# 的 find_package 区间保持一致，避免两处口径分叉。
+find_package(Boost 1.86.0...<1.87.0 CONFIG COMPONENTS locale filesystem process
              HINTS ${_libxcp_boost_search_hints} NO_CMAKE_ENVIRONMENT_PATH)
 if(NOT Boost_FOUND)
   message(FATAL_ERROR
-          "libxcp requires Boost (CONFIG package with components "
+          "libxcp requires Boost 1.86.x (CONFIG package with components "
           "locale, filesystem, process) for the mandatory A2L stack.\n"
-          "Install Boost or pass -DBoost_DIR=<prefix>/lib/cmake/Boost-<version> "
+          "Install Boost 1.86.0 or pass -DBoost_DIR=<prefix>/lib/cmake/Boost-<version> "
           "(e.g. C:/boost/lib/cmake/Boost-1.86.0 on this machine).")
+endif()
+# B8 补充：Boost 官方 BoostConfigVersion.cmake 只判"不低于请求下限"
+# （AnyNewerVersion 语义），不处理版本区间，CMake 会信任其 COMPATIBLE 结论
+# ——区间上限对它不生效（本机 cmake 4.2.3 实测 1.92.0 会被放行）。这里用
+# Boost_VERSION 显式复核上限，确保三平台统一 1.86.x 口径真正落地。
+if(Boost_VERSION VERSION_GREATER_EQUAL 1.87.0)
+  message(FATAL_ERROR
+          "libxcp requires Boost 1.86.x, but found ${Boost_VERSION} at "
+          "${Boost_DIR}. Drifted Boost versions are not validated "
+          "(locale/filesystem ABI differences only surface at runtime); "
+          "pass -DBoost_DIR=<prefix>/lib/cmake/Boost-1.86.0.")
 endif()
 unset(_libxcp_boost_search_hints)
 
 # --- a2l-sdk 子工程（真实 target，非 IMPORTED） ------------------------------
 # a2l-sdk 内部按 target 设置 C++23（上游 a2llib 要求），主工程保持 C++20；
-# liba2l 为 SHARED 边界，标准差异不影响 ABI。a2lbridge 本身即 C++20。
+# a2lbridge/adapter 在目标级覆盖为 C++20，由 libxcp_a2l 统一导出。
 add_subdirectory(thirdparty/a2l-sdk)
 
 # --- 测量适配器 --------------------------------------------------------------
-# 已并入 A2L 模块：目标 libxcp_measurement_adapter 由 thirdparty/a2l-sdk/adapter
-# 定义，并依赖核心 libxcp，故由 SDK 父工程以 if(TARGET libxcp) 守卫。
+# 适配层（OBJECT）由 thirdparty/a2l-sdk/adapter 定义，并入唯一动态库
+# libxcp_a2l（ALIAS libxcp::a2l）；SDK 父工程以 if(TARGET libxcp) 守卫。
 
 # ----------------------------------------------------------------------------
 # 构建开关（先于子目录声明；判定与 add_subdirectory 分离，见下方各段）
@@ -532,7 +551,7 @@ endif()
 # 默认 OFF——不改变既有构建。LIBXCP_BUILD_EXAMPLES=ON 时前置依赖
 # LIBXCP_BUILD_XCPLITE_SLAVE 自动置 ON（见上方子项目段的跟随判定），无需
 # 手工同开两门；xcplite 库与上游示例源均来自该子项目段。
-# A2L 桥接层（libxcp::a2lbridge）现为必编组件，不再作为本门的检查项。
+# A2L 桥接层（libxcp::a2l）现为必编组件，不再作为本门的检查项。
 # 计划：code-plan/XCPlite_cpp_demo_示例对手端计划.md（v2.1）。
 # ----------------------------------------------------------------------------
 if(LIBXCP_BUILD_EXAMPLES)

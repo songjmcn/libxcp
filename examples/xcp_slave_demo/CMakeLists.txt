@@ -14,7 +14,7 @@ add_executable(xcp_slave_demo
 target_compile_features(xcp_slave_demo PRIVATE cxx_std_20)
 target_link_libraries(xcp_slave_demo PRIVATE
         xcplite::xcplite
-        libxcp::a2lbridge)
+        libxcp::a2l)
 libxcp_configure_program_logging(xcp_slave_demo)
 target_compile_definitions(xcp_slave_demo PRIVATE
         XCP_104_AML_FILE="${XCPLITE_A2L_INCLUDE_DIR}/XCP_104.aml"
@@ -27,10 +27,6 @@ if(MSVC)
 endif()
 
 # A2L 桥接库可能依赖运行期 liba2l 动态库，复制到示例可执行文件目录。
-add_custom_command(TARGET xcp_slave_demo POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>"
-                "$<TARGET_FILE_DIR:xcp_slave_demo>")
 
 # tests 子目录先于 examples 配置：测试源码和 TARGET_FILE genex 已在
 # tests/CMakeLists.txt 注册，此处在目标存在后补全构建依赖。
@@ -70,3 +66,9 @@ if(LIBXCP_BUILD_TESTS AND LIBXCP_BUILD_TOOLS AND UNIX AND TARGET xcp_master)
              LABELS "integration;wiring")
   endif()
 endif()
+
+# 运行期寻址：唯一 A2L 动态库 libxcp_a2l 复制到可执行文件同目录（Windows 无 RPATH）
+add_custom_command(TARGET xcp_slave_demo POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:libxcp::a2l>"
+                "$<TARGET_FILE_DIR:xcp_slave_demo>")

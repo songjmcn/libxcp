@@ -74,6 +74,9 @@ jobs:
         working-directory: build
         env:
           DYLD_LIBRARY_PATH: ${{ env.BOOST_LIB_DIR }}
+          # B12 防御性修复：共享 runner 负载高时接线测试默认 20s 等待可能
+          # 耗尽（CI macOS 失败疑似根因），放宽到 40s；脚本对非法值回退 20。
+          XCP_WIRING_TIMEOUT_S: "40"
         run: >
           ctest --output-on-failure --timeout 180
           -E "XcpMasterRenderBenchTest|a2l_ui_perf_gen|a2l_perf_gen|ParseLargeFileUnderBudget"
@@ -93,3 +96,15 @@ jobs:
               fi
             done < "$log"
           fi
+
+      # B12 取证增强：失败时上传 ctest 完整日志与失败清单，供离线取证
+      # （本 workflow 构建目录为 build，而非 cmake-build-release）。
+      - name: Upload ctest logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-ctest-logs
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          if-no-files-found: warn

@@ -56,10 +56,10 @@ add_executable(xcp_slave_demo_v12
         slave_model.cpp
         slave_registry.cpp)
 target_compile_features(xcp_slave_demo_v12 PRIVATE cxx_std_20)
-# libxcp::a2lbridge 仅用于 --verify-a2l 的自校验解析（计划 §5.3 第 6 步）。
+# libxcp::a2l 仅用于 --verify-a2l 的自校验解析（计划 §5.3 第 6 步）。
 target_link_libraries(xcp_slave_demo_v12 PRIVATE
         xcplite_v12
-        libxcp::a2lbridge)
+        libxcp::a2l)
 
 # A2L 生成所需的 AML 源文件与 thirdparty 保护目录，经 CMake 注入而非写死路径。
 target_compile_definitions(xcp_slave_demo_v12 PRIVATE
@@ -75,10 +75,6 @@ if(MSVC)
 endif()
 
 # 桥接层依赖运行期 liba2l 动态库；复制到可执行文件目录，保证 --verify-a2l 可运行。
-add_custom_command(TARGET xcp_slave_demo_v12 POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>"
-                "$<TARGET_FILE_DIR:xcp_slave_demo_v12>")
 
 # C++ Master 通过独立进程启动 V1.2 从站，避免 Python 原始报文探针掩盖
 # Master/A2L 集成问题；从站与测试进程分离，避免 V1.2/V2.2 C 符号冲突。
@@ -93,7 +89,7 @@ if(LIBXCP_BUILD_TESTS)
           "${PROJECT_SOURCE_DIR}/examples/xcp_slave_demo_v12")
   target_link_libraries(XcpliteV12InteropTest PRIVATE
           libxcp::libxcp
-          libxcp::a2lbridge
+          libxcp::a2l
           GTest::gtest
           libxcp_test_main)
   target_compile_definitions(XcpliteV12InteropTest PRIVATE
@@ -114,3 +110,9 @@ if(LIBXCP_BUILD_TESTS)
   gtest_discover_tests(XcpliteV12InteropTest DISCOVERY_TIMEOUT 60
                        PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 endif()
+
+# 运行期寻址：唯一 A2L 动态库 libxcp_a2l 复制到可执行文件同目录（Windows 无 RPATH）
+add_custom_command(TARGET xcp_slave_demo_v12 POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:libxcp::a2l>"
+                "$<TARGET_FILE_DIR:xcp_slave_demo_v12>")

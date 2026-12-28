@@ -12,6 +12,9 @@
 以退出码 77 跳过（CTest SKIP_RETURN_CODE=77），不做假通过。
 
 需要允许分配 pty；被沙箱拦截时以 77 跳过。Linux 与 macOS CI 会真正执行。
+
+等待预算：UI 等待默认 20s，可经环境变量 XCP_WIRING_TIMEOUT_S 放宽
+（macOS CI 传 40；缺失/非法值回退 20），只改等待预算，不改断言。
 """
 import argparse
 import faulthandler
@@ -45,11 +48,32 @@ OBSERVE = "xcp_slave_demo::meas_fast.input"
 CAL_SYMBOL = "xcp_slave_demo::cal.basic.real_32"
 
 
+def wiring_timeout():
+    """读取 UI 等待超时秒数（B12 防御性修复）。
+
+    从环境变量 XCP_WIRING_TIMEOUT_S 读取 float：CI 共享 runner 负载高时
+    默认 20s 等待可能耗尽（macOS CI 失败的疑似根因），workflow 传 40 放宽。
+    缺失、非数字、非正数、NaN/Inf 一律视为非法值，回退默认 20.0；
+    只改变等待预算，不改变任何断言逻辑。
+
+    Returns:
+        float: 等待超时秒数；非法输入恒返回 20.0。
+    """
+    try:
+        value = float(os.environ.get("XCP_WIRING_TIMEOUT_S", ""))
+    except ValueError:
+        return 20.0
+    if not (0.0 < value < float("inf")):
+        return 20.0
+    return value
+
+
 class WiringAbort(Exception):
     """前置检查失败时终止后续依赖检查的内部信号。
 
     失败项已由 check() 记录并立即打印；该异常只用于跳过无法继续的步骤，
-    避免一个早期未命中的 UI 标记被后续多个 20 秒等待放大成 CTest 超时。
+    避免一个早期未命中的 UI 标记被后续多个等待（默认 20s，可经
+    XCP_WIRING_TIMEOUT_S 配置）放大成 CTest 超时。
     """
 
 
@@ -180,18 +204,86 @@ class Tool:
             what, timeout, marker)
         return False
 
-    def wait(self, marker, timeout=20.0):
-        """等待标记出现在当前帧（而不是历史输出）中。"""
+    def wait(self, marker, timeout=None):
+        """等待标记出现在当前帧（而不是历史输出）中。
+
+        timeout 缺省时读 XCP_WIRING_TIMEOUT_S（见 wiring_timeout）。
+        """
+        if timeout is None:
+            timeout = wiring_timeout()
         return self._wait_until("当前帧", marker, self.frame, timeout)
 
-    def wait_status(self, marker, timeout=20.0):
-        """等待顶部状态栏出现指定状态。"""
+    def wait_status(self, marker, timeout=None):
+        """等待顶部状态栏出现指定状态。
+
+        timeout 缺省时读 XCP_WIRING_TIMEOUT_S（见 wiring_timeout）。
+        """
+        if timeout is None:
+            timeout = wiring_timeout()
         return self._wait_until("状态栏", marker, self.status_line, timeout)
 
-    def wait_result(self, marker, timeout=20.0):
-        """等待最新一条命令结果文本出现指定标记。"""
+    def wait_result(self, marker, timeout=None):
+        """等待最新一条命令结果文本出现指定标记。
+
+        timeout 缺省时读 XCP_WIRING_TIMEOUT_S（见 wiring_timeout）。
+        """
+        if timeout is None:
+            timeout = wiring_timeout()
         return self._wait_until("最新命令结果", marker,
                                 self.last_result_line, timeout)
+
+    def run_command_until_result(self, command, result_markers,
+                                 timeout=5.0, retry_interval=0.1):
+        """命令被 worker 忙拒绝时重试，直到出现收敛结果或超时。
+
+        result_markers 可包含命令已完成的幂等结果（例如“已登记”或
+        “已经登记”），这样在重试恰好跨过首次执行完成时仍能正确判定。
+        """
+        busy_marker = "操作正在执行；普通命令不排队，请稍后重试。"
+        deadline = time.monotonic() + timeout
+        attempts = 0
+        last_result = self.last_result_line()
+
+        while time.monotonic() < deadline:
+            current = self.last_result_line()
+            if current is not None:
+                last_result = current
+                if any(marker in current for marker in result_markers):
+                    self.last_wait_failure = ""
+                    return True
+
+            if attempts == 0 or (current is not None and
+                                 busy_marker in current):
+                if attempts:
+                    time.sleep(min(retry_interval,
+                                   max(0.0, deadline - time.monotonic())))
+                    current = self.last_result_line()
+                    if current is not None:
+                        last_result = current
+                        if any(marker in current
+                               for marker in result_markers):
+                            self.last_wait_failure = ""
+                            return True
+                if time.monotonic() >= deadline:
+                    break
+                self.send_command(command)
+                attempts += 1
+
+            while time.monotonic() < deadline:
+                current = self.last_result_line()
+                if current is not None:
+                    last_result = current
+                    if any(marker in current for marker in result_markers):
+                        self.last_wait_failure = ""
+                        return True
+                    if busy_marker in current:
+                        break
+                time.sleep(0.025)
+
+        self.last_wait_failure = (
+            "命令 %r 在 %.1fs 内未得到成功结果（尝试 %d 次）；"
+            "最后结果行: %r" % (command, timeout, attempts, last_result))
+        return False
 
     def close(self):
         try:
@@ -317,7 +409,7 @@ def main():
 
         stage = "TUI 就绪"
         # 先等首帧绘制完成，避免按键在终端进入原始模式前被消费。
-        base_ready = tool.wait("XCP Master", timeout=20.0)
+        base_ready = tool.wait("XCP Master")
         check("tui_ready", base_ready)
         # 命令反馈只写入「命令结果/日志」面板，默认的「观测目录」视图看不到
         # 「DAQ 已启动」「待生效端点」等文本，必须先切到结果视图。
@@ -338,12 +430,14 @@ def main():
         stage = "B1 标定视图刷新"
         # B1 压力：命令 worker 线程上反复登记/取消标定，触发跨线程视图刷新。
         for index in range(8):
-            tool.send_command("calmark %s" % CAL_SYMBOL)
-            marked = tool.wait_result("已登记标定对象: ")
+            marked = tool.run_command_until_result(
+                "calmark %s" % CAL_SYMBOL,
+                ("已登记标定对象: ", "该变量已在标定名单: "))
             check("calmark_%d" % index, marked)
             time.sleep(0.05)
-            tool.send_command("calunmark %s" % CAL_SYMBOL)
-            unmarked = tool.wait_result("已取消标定对象: ")
+            unmarked = tool.run_command_until_result(
+                "calunmark %s" % CAL_SYMBOL,
+                ("已取消标定对象: ", "该变量不在标定名单: "))
             check("calunmark_%d" % index, unmarked)
             time.sleep(0.05)
 

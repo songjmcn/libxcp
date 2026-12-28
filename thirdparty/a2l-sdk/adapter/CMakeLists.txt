@@ -1,42 +1,49 @@
 # =============================================================================
-# adapter —— A2L 适配层静态库（libxcp_measurement_adapter）
+# adapter —— A2L 适配层对象库（并入唯一 A2L 动态库 libxcp_a2l）
 #
 # 核心 <-> 桥接层之间的唯一接触点：把 a2lbridge 的 A2L 数据库适配成核心的
-# IMeasurementDatabase 窄接口，并把测量会话的运行时画像落地为可复用的 Profile。
+# IMeasurementDatabase 窄接口；事件绑定适配器（EventBoundMeasurementDatabase）
+# 也在此。依赖方向（单向，不可反转）：本库 → libxcp 公开头 + libxcp::a2lbridge。
+# 本目标只在主树构建时存在：父工程 thirdparty/a2l-sdk/CMakeLists.txt 以
+# if(TARGET libxcp) 守卫本目录。
 #
-# 依赖方向（单向，不可反转）：本库 -> libxcp 核心 + libxcp::a2lbridge。
-# 因此本目标只在主树构建时存在：父工程 thirdparty/a2l-sdk/CMakeLists.txt 以
-# if(TARGET libxcp) 守卫本目录；独立 SDK 构建（build-sdk.ps1）没有核心目标，
-# 整目录跳过，与批次9 之前的产出范围一致。
-#
-# 标准：SDK 工程整体为 C++23（上游 a2llib 要求），本目标与核心保持一致用
-# C++20，写法与 a2lbridge/CMakeLists.txt 相同（目标级覆盖父工程默认值）。
+# 不链接核心库：只 PRIVATE 引入核心公开头（不产生核心符号依赖，保证 libxcp_a2l
+# 的导出面零核心符号）。对象文件由 libxcp_a2l SHARED 吞入。
+# 标准：目标级 C++20 覆盖父工程（上游 a2llib）的 C++23 目录默认值。
 # =============================================================================
 
-add_library(libxcp_measurement_adapter STATIC
+add_library(libxcp_measurement_adapter OBJECT
     src/a2l_measurement_database.cpp
-    src/measurement_runtime_profile.cpp
+    src/event_bound_measurement_database.cpp
 )
 
-# 与核心一致的 C++20；PUBLIC 使消费者也至少拿到 cxx_std_20。
-target_compile_features(libxcp_measurement_adapter PUBLIC cxx_std_20)
+target_compile_features(libxcp_measurement_adapter PRIVATE cxx_std_20)
 set_target_properties(libxcp_measurement_adapter PROPERTIES
     CXX_STANDARD 20
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
 )
 
-# include/ 为适配层的公开头根，消费方沿用 "a2l/xxx.hpp" 的既有写法，
-# 因此迁移不改变任何消费方的 #include 行。
+# include/ 为适配层的公开头根，消费方沿用 "a2l/xxx.hpp" 的既有写法。
 target_include_directories(libxcp_measurement_adapter
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    PRIVATE
+        # B5 整改（Lead 批准扩展）：核心头路径由 CMAKE_SOURCE_DIR（超级工程
+        # 集成时指向外部根）改为相对本目录锚定；adapter 位于
+        # thirdparty/a2l-sdk/adapter，上溯三级即 libxcp 根。
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../include
+        ${CMAKE_CURRENT_SOURCE_DIR}/../a2lbridge/include
 )
 
-# 核心与桥接层均为静态库：PUBLIC 以便把二者的公开头路径继续传播给消费方。
-target_link_libraries(libxcp_measurement_adapter PUBLIC
-    libxcp::libxcp libxcp::a2lbridge
-)
+# 仅 PRIVATE 引入桥接层公开头（编译期），不链接任何核心库。
+target_link_libraries(libxcp_measurement_adapter PRIVATE libxcp_a2lbridge)
+
+# Windows 下公开头的导出宏方向：本库内编译对象时即 dllexport。
+target_compile_definitions(libxcp_measurement_adapter PRIVATE LIBXCP_A2L_BUILDING_DLL)
 
 if(MSVC)
     target_compile_options(libxcp_measurement_adapter PRIVATE /utf-8 /W4)

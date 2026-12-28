@@ -1,0 +1,30 @@
+sequenceDiagram
+    autonumber
+    participant U as 用户
+    participant UI as UI 线程 / FTXUI
+    participant G as ConfirmationGate
+    participant Q as command_queue_
+    participant W as 命令 worker
+    participant X as XcpMaster / ConnectionController
+
+    U->>UI: 触发危险操作并进入确认模态
+    UI->>G: 创建待确认请求
+    Note over G: Pending；Enter 不当作确认
+
+    alt 用户按 Y / y
+        U->>UI: Y / y
+        UI->>G: 允许 Dispatch
+        UI->>Q: 入队命令并 notify
+        Q->>W: 唤醒
+        W->>G: 检查 / 消费许可
+        W->>X: 执行命令（标定写入 / DAQ / 连接等）
+        X-->>W: 结果或异常
+        W->>UI: screen_->Post 闭包
+        UI->>UI: 刷新结果、日志和相关视图
+    else 用户按 Esc 或关闭模态
+        U->>UI: Esc
+        UI->>G: 撤销未 Dispatch 的许可
+        UI->>UI: 关闭模态，不执行
+    end
+
+    Note over Q,W: UI 不等待长操作；命令 worker 串行执行，忙时拒绝新命令

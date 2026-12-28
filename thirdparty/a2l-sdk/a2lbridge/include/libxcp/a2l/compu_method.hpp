@@ -11,6 +11,8 @@
 #include "libxcp/a2l/a2l_result.hpp"
 #include "libxcp/a2l/a2l_types.hpp"
 
+#include "libxcp/a2l/a2l_export.h"
+
 namespace calmcar::xcp::a2l {
 
 /**
@@ -23,7 +25,7 @@ namespace calmcar::xcp::a2l {
  * @param raw 实际字节；长度必须等于 element_size_bytes（RawSizeMismatch）
  * @return 物理值；FORM 公式返回 UnsupportedConversion（B-8 不猜公式）
  */
-[[nodiscard]] Result<PhysicalValue> EvaluateToPhysical(const SymbolInfo& symbol,
+[[nodiscard]] LIBXCP_A2L_API Result<PhysicalValue> EvaluateToPhysical(const SymbolInfo& symbol,
                                                        BytesView raw);
 
 /**
@@ -36,7 +38,7 @@ namespace calmcar::xcp::a2l {
  * @param value 物理值
  * @return element_size_bytes 长度的原始字节（按 symbol.byte_order 编码）
  */
-[[nodiscard]] Result<Bytes> EvaluateFromPhysical(const SymbolInfo& symbol,
+[[nodiscard]] LIBXCP_A2L_API Result<Bytes> EvaluateFromPhysical(const SymbolInfo& symbol,
                                                  const PhysicalValue& value);
 
 /**
@@ -45,7 +47,7 @@ namespace calmcar::xcp::a2l {
  * @param raw_value 已解码的原始数值（整数或浮点统一为 double/int64 语义）
  * @return 物理值
  */
-[[nodiscard]] Result<PhysicalValue> ConvertForward(const SymbolInfo& symbol,
+[[nodiscard]] LIBXCP_A2L_API Result<PhysicalValue> ConvertForward(const SymbolInfo& symbol,
                                                    double raw_value);
 
 /**
@@ -54,7 +56,7 @@ namespace calmcar::xcp::a2l {
  * @param phys_value 物理值（须为数值分支）
  * @return 原始数值
  */
-[[nodiscard]] Result<double> ConvertInverse(const SymbolInfo& symbol,
+[[nodiscard]] LIBXCP_A2L_API Result<double> ConvertInverse(const SymbolInfo& symbol,
                                             const PhysicalValue& phys_value);
 
 }  // namespace calmcar::xcp::a2l

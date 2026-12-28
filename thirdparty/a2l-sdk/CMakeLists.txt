@@ -2,9 +2,9 @@
 # liba2l_sdk —— A2L 栈唯一构建工程（设计文档 §5.3 / R4.3 + 批次9 工程合并）
 #
 # 一个工程一次构建，产出主树消费的全部产物：
-#   liba2l.dll / liba2l.lib              —— a2llib 的 DLL 封装（上游 a2l 与全部
-#                                           Boost 静态库整体吞入，A-12）
-#   libxcp_a2lbridge.lib + include/libxcp —— 语义适配层 a2lbridge（C++20，B 类决策）
+#   libxcp_a2l.dll / libxcp_a2l.lib      —— A2L 场景唯一动态库：桥接层 + 适配层 +
+#                                           上游 a2l 与全部 Boost 静态库整体吞入
+#   include/libxcp + include/a2l          —— 公开头（桥接层 + 适配层）
 #   uchardet 桩                           —— 上游硬依赖的最小可链接面（子工程）
 #
 # 依赖解析策略（禁止写死绝对路径）：
@@ -57,6 +57,13 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../a2llib
                  ${CMAKE_CURRENT_BINARY_DIR}/a2llib-build)
 
+# 上游 a2l 的静态对象最终整体并入唯一 A2L 动态库：把其默认符号可见性
+# 收窄为 hidden（不修改子模块源码/构建文件，只在父工程设置目标属性），
+# 只有桥接/适配公开头上 LIBXCP_A2L_API 标注的接口才进入导出面。
+set_target_properties(a2l PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+
 # --- 用 Boost.Locale 替换上游日志的 chrono tzdb 实现 -----------------------------
 # 部分 libc++ 尚未实现 std::chrono::current_zone/time_zone。只调整 a2l target
 # 的 source 列表，不改 git 子模块文件；保留日志类的其余接口和行为。
@@ -84,7 +91,19 @@ target_precompile_headers(a2l PRIVATE <algorithm> <sstream>)
 #     （自动发现 + FATAL_ERROR 指引），本工程直接复用其缓存结果；
 #   - build-sdk.ps1 独立构建：脚本传入 -DBoost_DIR=<...>/cmake/Boost-<ver>。
 # 两条路径最终都落到同一次 find_package（CONFIG 包幂等）。
-find_package(Boost CONFIG REQUIRED COMPONENTS locale filesystem process)
+# B8 整改：版本区间 [1.86.0, 1.87.0)。依据：三平台 CI（linux.yml/macos.yml/
+# msbuild.yml 的 BOOST_VERSION）、本机 macOS、Linux 验证容器与 Windows VM
+# 全部固定 Boost 1.86.0；项目口径即三平台统一 1.86.0（见 macos.yml 注释：
+# brew 漂移版本的 locale/filesystem ABI 差异只在运行时暴露）。下限取已验证
+# 版本，上限排除未验证的漂移版本；与根 CMakeLists.txt 的区间保持一致。
+find_package(Boost 1.86.0...<1.87.0 CONFIG REQUIRED COMPONENTS locale filesystem process)
+# B8 补充：Boost 官方 BoostConfigVersion.cmake 不处理版本区间（只判不低于
+# 下限），区间上限对其不生效，显式复核上限（与根 CMakeLists.txt 同口径）。
+if(Boost_VERSION VERSION_GREATER_EQUAL 1.87.0)
+    message(FATAL_ERROR
+            "a2l-sdk requires Boost 1.86.x, but found ${Boost_VERSION} at "
+            "${Boost_DIR}. Pass -DBoost_DIR=<prefix>/lib/cmake/Boost-1.86.0.")
+endif()
 if (TARGET Boost::locale)
     get_target_property(_liba2l_boost_loc Boost::locale IMPORTED_LOCATION_RELEASE)
     if (NOT _liba2l_boost_loc)
@@ -99,54 +118,113 @@ else ()
 endif ()
 message(STATUS "liba2l: Boost 库搜索目录 = ${_liba2l_boost_libdir}")
 
-# --- liba2l 共享库 ------------------------------------------------------------
-add_library(liba2l SHARED
-        src/liba2l_export.cpp)      # 唯一触碰 <a2l/...> 的翻译单元
-if(WIN32)
-    target_sources(liba2l PRIVATE src/dll_main.cpp)  # Windows DLL 入口占位
-endif()
-
-target_include_directories(liba2l
-        PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
-
-# 导出宏方向：本目标 dllexport；消费方不定义 → dllimport（liba2l_export.h）
-target_compile_definitions(liba2l PRIVATE LIBA2L_MAKE_SHARED)
-
-# 上游静态库及其 Boost.Locale 运行依赖整体链入；依赖仅用于实现，不向消费者传播。
-target_link_libraries(liba2l PRIVATE a2l Boost::locale)
-
-set_target_properties(liba2l PROPERTIES
-        OUTPUT_NAME liba2l
-        POSITION_INDEPENDENT_CODE ON)
-
-# 标准隔离：本工程目录作用域设 C++23，但禁止其作为 INTERFACE 使用要求传播给
-# 主树消费者。被 libxcp 主工程 add_subdirectory 时，若不剥离 cxx_std_23，
-# gtest / libxcp_tests 等 C++20 目标会被强制抬到 C++23（独立构建时因无主树
-# 消费者而无此表现）。消费方仍按各自 target 的标准编译；跨 liba2l.dll 边界的
-# ABI 不受影响（导出宏整类导出，见 include/liba2l/liba2l_export.h）。
-target_compile_features(liba2l PRIVATE cxx_std_23)
-get_target_property(_liba2l_sdk_cxx_feature liba2l INTERFACE_COMPILE_FEATURES)
-if(_liba2l_sdk_cxx_feature MATCHES "cxx_std_")
-    list(FILTER _liba2l_sdk_cxx_feature EXCLUDE REGEX "^cxx_std_")
-    set_target_properties(liba2l PROPERTIES INTERFACE_COMPILE_FEATURES "${_liba2l_sdk_cxx_feature}")
-endif()
-unset(_liba2l_sdk_cxx_feature)
-
-# 把 Boost 库目录加入链接搜索路径（仅作用于本目标的 link.exe 命令行 /LIBPATH）
-target_link_directories(liba2l PRIVATE "${_liba2l_boost_libdir}")
-
-# 命名空间 ALIAS：a2lbridge 与主树文档统一以 liba2l::liba2l 为目标名。
-add_library(liba2l::liba2l ALIAS liba2l)
-
-# --- A2L 桥接层（C++20 静态库；目录级说明见 a2lbridge/CMakeLists.txt 头）-------
-# bridge 只依赖本工程的 liba2l::liba2l（不引用主树 libxcp 头，已实测 0 命中），
-# 故可完全脱离主树构建；其 C++20 约束与 P9 隔离扫描在子工程内自带。
+# --- 桥接层（对象库；随后与适配层 + 上游 a2l 合成唯一 A2L 动态库）-----------
+# bridge 的公开头不引用主树 libxcp 头；其实现（a2l_loader.hpp 等）直接使用上游
+# a2llib 头（不再有跨 DLL 的 DTO 边界）。C++20 约束在子工程目标级自带。
 add_subdirectory(a2lbridge ${CMAKE_CURRENT_BINARY_DIR}/a2lbridge-build)
 
-# --- A2L 适配层（可选子模块；只在主树构建时可用）-----------------------------
-# 适配层把桥接层接到核心的窄接口上，依赖 libxcp 核心，因此只有在主树
-# （根 CMakeLists.txt 已先创建 libxcp 目标）构建时才创建本目标；
-# 独立 SDK 构建（build-sdk.ps1）没有 libxcp 目标，整目录跳过。
 if(TARGET libxcp)
+    # --- 适配层（对象库；只在主树构建时可用，依赖核心公开头）------------------
     add_subdirectory(adapter ${CMAKE_CURRENT_BINARY_DIR}/adapter-build)
+
+    # --- libxcp_a2l：A2L 场景唯一动态库 ---------------------------------------
+    # 桥接层 + 适配层 + 上游 a2l 静态库（经 PRIVATE 链接）合成一个 SHARED 目标；
+    # 下游只链接 libxcp::a2l 并包含公开头，不再有中间 liba2l.dll 与 ABI 版本税。
+    add_library(libxcp_a2l SHARED
+        $<TARGET_OBJECTS:libxcp_a2lbridge>
+        $<TARGET_OBJECTS:libxcp_measurement_adapter>)
+    add_library(libxcp::a2l ALIAS libxcp_a2l)
+
+    # OBJECT 库不传播 usage requirements：此处自建 PUBLIC 接口（头路径 + C++20）。
+    # B5 整改：核心头路径由 CMAKE_SOURCE_DIR（超级工程 add_subdirectory 集成时
+    # 指向外部根，下游找不到核心头）改为相对本工程目录锚定：
+    # thirdparty/a2l-sdk 上溯两级即 libxcp 根，独立构建与超级工程两种形态一致。
+    target_compile_features(libxcp_a2l PUBLIC cxx_std_20)
+    target_include_directories(libxcp_a2l
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/a2lbridge/include>
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/adapter/include>
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>
+            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+
+    set_target_properties(libxcp_a2l PROPERTIES
+        OUTPUT_NAME xcp_a2l
+        POSITION_INDEPENDENT_CODE ON
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+
+    # Windows 导出宏方向：只在库内（对象库编译）定义 BUILDING_DLL。
+    target_compile_definitions(libxcp_a2l PRIVATE LIBXCP_A2L_BUILDING_DLL)
+    target_compile_definitions(libxcp_a2lbridge PRIVATE LIBXCP_A2L_BUILDING_DLL)
+    target_compile_definitions(libxcp_measurement_adapter PRIVATE LIBXCP_A2L_BUILDING_DLL)
+
+    # 上游 a2l 静态库与其 Boost 运行依赖整体吞入本 DLL；依赖仅用于实现，
+    # 不向消费者传播（PRIVATE）。a2l 的 PUBLIC 头路径经此编译期可用。
+    target_link_libraries(libxcp_a2l PRIVATE
+        libxcp_a2lbridge libxcp_measurement_adapter a2l
+        Boost::locale Boost::filesystem Boost::process)
+
+    # 把 Boost 库目录加入链接搜索路径（MSVC 的 autolink 裸库名需要 /LIBPATH）
+    target_link_directories(libxcp_a2l PRIVATE "${_liba2l_boost_libdir}")
+
+    # --- 导出面收口：静态吞入的 Boost / uchardet 符号不得泄漏 -------------------
+    # 这些静态库不是本工程目标，无法施加 hidden 可见性；在这里用链接器层面的
+    # 隐藏清单把它们挡在导出面之外（Windows 无 dllexport 默认不外露，无需处理）。
+    if(APPLE)
+        set(_a2l_hidden_symbols "${CMAKE_CURRENT_BINARY_DIR}/libxcp_a2l_unexported.txt")
+        file(WRITE "${_a2l_hidden_symbols}" "*boost*\n*uchardet*\n")
+        target_link_options(libxcp_a2l PRIVATE
+            "-Wl,-unexported_symbols_list,${_a2l_hidden_symbols}")
+    elseif(UNIX)
+        # GNU ld / lld：--exclude-libs ALL 把来自静态库的符号改为 local。
+        target_link_options(libxcp_a2l PRIVATE "-Wl,--exclude-libs,ALL")
+        # --exclude-libs 只管静态库成员；OBJECT 库自身目标文件里 libstdc++ 头文件的
+        # 模板实例带 _GLIBCXX_VISIBILITY(default)，-fvisibility=hidden 也压不住，
+        # 会在 Linux 导出面上外露。这里用 version script 把白名单之外的符号置
+        # local；白名单与 tests/a2l_export_surface_check.cmake 的 _allowed_patterns
+        # 同步（B3 整改：锚定精确匹配，只有 LIBXCP_A2L_API 标注的公开接口可导出）。
+        # Itanium 修饰名锚定：命名空间前缀 + 长度前缀精确名（长度前缀天然排除
+        # ConvertForwardHelper 这类更长的同前缀内部名）；类成员 glob 以类名
+        # 收尾后通配，RTTI 符号以尾随 E 精确收尾。
+        # 返工（Lead 裁定）：Linux ELF 原始符号带 Itanium _Z 前缀（_ZN…），
+        # version script 按整名 glob 匹配，故每条 pattern 必须带前导 _；
+        # 门禁脚本侧已统一剥前导下划线，白名单正则不受影响。
+        # 返工2（容器实测）：GCC 对返回类型含 std::string 的自由函数插入
+        # cxx11 ABI tag（ConvertForwardB5cxx11E…），故自由函数 glob 不锚定
+        # 尾随 E，只靠长度前缀锚定精确名（自由函数名后不可能再嵌套名字组件，
+        # 20ConvertForwardHelper 这类更长内部名长度前缀不同，仍被排除）。
+        set(_a2l_export_map "${CMAKE_CURRENT_BINARY_DIR}/libxcp_a2l_exports.map")
+        file(WRITE "${_a2l_export_map}"
+"{
+  global:
+    _ZN7calmcar3xcp3a2l9A2lBridge*;
+    _ZNK7calmcar3xcp3a2l9A2lBridge*;
+    _ZN7calmcar3xcp3a2l18EvaluateToPhysical*;
+    _ZN7calmcar3xcp3a2l20EvaluateFromPhysical*;
+    _ZN7calmcar3xcp3a2l14ConvertForward*;
+    _ZN7calmcar3xcp3a2l14ConvertInverse*;
+    _ZN7calmcar3xcp3a2l27CheckRecordLayoutExecutable*;
+    _ZN7calmcar3xcp3a2l21ComputeElementAddress*;
+    _ZN7calmcar3xcp3a2l13CountElements*;
+    _ZN7calmcar3xcp3a2l8ToString*;
+    _ZN7calmcar3xcp22A2lMeasurementDatabase*;
+    _ZNK7calmcar3xcp22A2lMeasurementDatabase*;
+    _ZN7calmcar3xcp29EventBoundMeasurementDatabase*;
+    _ZNK7calmcar3xcp29EventBoundMeasurementDatabase*;
+    _ZTIN7calmcar3xcp22A2lMeasurementDatabaseE;
+    _ZTSN7calmcar3xcp22A2lMeasurementDatabaseE;
+    _ZTVN7calmcar3xcp22A2lMeasurementDatabaseE;
+    _ZTIN7calmcar3xcp29EventBoundMeasurementDatabaseE;
+    _ZTSN7calmcar3xcp29EventBoundMeasurementDatabaseE;
+    _ZTVN7calmcar3xcp29EventBoundMeasurementDatabaseE;
+  local: *;
+};
+")
+        target_link_options(libxcp_a2l PRIVATE
+            "-Wl,--version-script=${_a2l_export_map}")
+        # map 由 file(WRITE) 在 configure 期生成，链接器不会自动追踪它；
+        # 显式登记为链接依赖，白名单变更后增量构建才会重新链接生效
+        # （返工2 容器实测：缺此依赖时 ninja "no work to do"，旧导出面残留）。
+        set_target_properties(libxcp_a2l PROPERTIES LINK_DEPENDS "${_a2l_export_map}")
+    endif()
 endif()

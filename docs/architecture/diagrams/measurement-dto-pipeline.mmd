@@ -1,0 +1,24 @@
+sequenceDiagram
+    autonumber
+    participant M as CommandExecutor 接收线程
+    participant S as MeasurementSession
+    participant Q as 有界队列
+    participant W as 解码 worker
+    participant E as DtoEnvelopeDecoder
+    participant P as DecodePayload
+    participant D as IMeasurementDatabase
+    participant C as MeasurementCallback
+
+    M->>S: OnDto(DTO BytesView)
+    S->>Q: 复制 DTO 并入队
+    Note over Q: 队列满时丢弃并累计 dto_dropped；接收线程不阻塞
+    Q->>W: worker 取出一帧
+    W->>E: Decode(frame, frame_layout)
+    E-->>W: DtoEnvelope（identity / payload / counter / timestamp）
+    W->>W: 按 daq_list + odt + 路由于当前代际匹配
+    W->>P: DecodePayload(payload, slices)
+    P-->>W: DecodedSlice（raw / valid）
+    W->>D: ToPhysical / ToPhysicalElement
+    D-->>W: 物理值
+    W->>W: 组装 MeasurementFrame；失败样本 valid=false 且带 error
+    W->>C: MeasurementFrame

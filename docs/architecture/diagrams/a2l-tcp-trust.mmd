@@ -1,0 +1,14 @@
+sequenceDiagram
+    autonumber
+    participant U as xcp_master 调用方
+    participant S as TrustedA2lSnapshot
+    participant A as a2l_tcp_alignment
+    participant R as ResolveTransportSelection / BuildTcpFramingCandidates
+
+    U->>S: 将 A2L 暂存到私有目录
+    S-->>U: 可信的 A2L 快照
+    U->>A: 受限扫描 IF_DATA / 端点 / 对齐
+    A-->>U: 可证明的端点与对齐，或 Unknown
+    U->>R: CLI 显式值 + 可证明的 A2L 事实
+    R-->>U: ResolvedTransportSelection / 候选顺序
+    Note over U,R: 不能证明的端点或对齐按“不可信”丢弃，不用来消除 CLI 歧义；<br/>A2L 永远不能单独决定 wire_profile

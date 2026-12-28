@@ -1,0 +1,49 @@
+flowchart TB
+    subgraph consumers["调用方（按需链接 libxcp::a2l）"]
+        tool["xcp_master"]:::consumer
+        demos["measurement_demo / xcp_integration_demo"]:::consumer
+    end
+
+    subgraph core["libxcp（核心目标不依赖 A2L）"]
+        interface["IMeasurementDatabase<br/>窄接口"]:::core
+        session["MeasurementSession / MeasurementPlanner<br/>只认识窄接口"]:::core
+        profile["MeasurementRuntimeProfile<br/>Build/Apply 运行时取证（A2L-free）"]:::core
+    end
+
+    subgraph dll["libxcp_a2l（SHARED，唯一 A2L 动态库）"]
+        subgraph adapterLayer["libxcp_measurement_adapter（OBJECT，C++20）"]
+            a2ldb["A2lMeasurementDatabase<br/>实现 IMeasurementDatabase"]:::adapter
+            eventdb["EventBoundMeasurementDatabase<br/>事件绑定装饰器"]:::adapter
+        end
+        subgraph bridgeLayer["libxcp_a2lbridge（OBJECT，C++20）"]
+            facade["A2lBridge<br/>加载 / 只读视图 / 布局工厂"]:::adapter
+            ia2l["IA2lDatabase<br/>冻结查询接口"]:::adapter
+            daq["IDaqLayout / DaqLayoutSnapshot<br/>预定义或运行态布局"]:::adapter
+        end
+        upstream["上游 a2l 解析库 + Boost<br/>C++23 静态，PRIVATE 吞入"]:::dep
+    end
+
+    a2lfile[("A2L 文件")]:::dep
+
+    tool --> a2ldb
+    tool --> eventdb
+    tool --> facade
+    tool --> profile
+    demos --> a2ldb
+    demos --> facade
+    a2ldb -.->|实现| interface
+    eventdb -.->|实现| interface
+    eventdb -->|包装内层数据库| a2ldb
+    a2ldb --> ia2l
+    facade --> ia2l
+    facade --> daq
+    facade --> upstream
+    a2lfile --> upstream
+    session --> interface
+    profile -.->|Apply 到| session
+    tool --> session
+
+    classDef consumer fill:#fff7e6,stroke:#b7791f,color:#5c3b00
+    classDef core fill:#eef4ff,stroke:#3b6fb6,color:#172033
+    classDef adapter fill:#e8f7ef,stroke:#2f855a,color:#173d2b
+    classDef dep fill:#f3f4f6,stroke:#4b5563,color:#1f2937

@@ -91,6 +91,18 @@ jobs:
             done < "$log"
           fi
 
+      # B12 取证增强：失败时上传 ctest 完整日志与失败清单，供离线取证
+      # （本 workflow 构建目录为 build，而非 cmake-build-release）。
+      - name: Upload ctest logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-ctest-logs
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          if-no-files-found: warn
+
   # --------------------------------------------------------------------------
   # ThreadSanitizer 专项
   #

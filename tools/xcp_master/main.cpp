@@ -77,7 +77,8 @@
 #if LIBXCP_ENABLE_LOG
 #include "program_logging.hpp"
 #endif
-#include "a2l/measurement_runtime_profile.hpp"
+#include "a2l/event_bound_measurement_database.hpp"
+#include "libxcp/measurement/measurement_runtime_profile.hpp"
 #include "libxcp/xcp_master.hpp"
 #include "symbol_policy.hpp"
 
@@ -149,7 +150,7 @@ std::string LocalTimestamp() {
     return output.str();
 }
 
-using calmcar::xcp::A2lEventMetadata;
+using calmcar::xcp::DaqEventExpectation;
 using calmcar::xcp::Address;
 using calmcar::xcp::AddressExtension;
 using calmcar::xcp::ApplyMeasurementRuntimeProfile;
@@ -608,7 +609,7 @@ public:
     CliApp(const Options& options,
            const calmcar::xcp::a2l::IA2lDatabase& database,
            calmcar::xcp::IMeasurementDatabase& measurement_database,
-           std::vector<calmcar::xcp::A2lEventMetadata> events,
+           std::vector<calmcar::xcp::DaqEventExpectation> events,
            calmcar::xcp::tools::CalibrationPageFacts calibration_page_facts = {},
            const calmcar::xcp::a2l::A2lBridge* bridge = nullptr,
            const calmcar::xcp::TrustedA2lSnapshot* a2l_snapshot = nullptr)
@@ -4581,7 +4582,7 @@ private:
             return;
         }
 
-        std::vector<A2lEventMetadata> selected_events;
+        std::vector<DaqEventExpectation> selected_events;
         for (const auto& name : names) {
             auto found = database_.Find(name);
             if (!found.HasValue()) {
@@ -4922,7 +4923,7 @@ private:
     calmcar::xcp::IMeasurementDatabase& measurement_database_;
     /** @brief A2L 声明的标定页命令能力（决定运行时是否查询 GET_CAL_PAGE/GET_PAGE_INFO）。 */
     calmcar::xcp::tools::CalibrationPageFacts calibration_page_facts_;
-    std::vector<A2lEventMetadata> events_;
+    std::vector<DaqEventExpectation> events_;
     mutable std::mutex output_mutex_;
     std::mutex command_mutex_;
     mutable std::mutex watched_mutex_;
@@ -5258,12 +5259,12 @@ int main(int argc, char** argv) {
     }
     calmcar::xcp::EventBoundMeasurementDatabase event_bound_database(
         a2l_measurement_database, std::move(event_bindings));
-    std::vector<A2lEventMetadata> event_metadata;
+    std::vector<DaqEventExpectation> event_metadata;
     if (const auto* xcp_info = bridge->XcpInfo();
         xcp_info != nullptr && !xcp_info->ambiguous) {
         event_metadata.reserve(xcp_info->event_channels.size());
         for (const auto& event : xcp_info->event_channels) {
-            event_metadata.push_back(A2lEventMetadata{
+            event_metadata.push_back(DaqEventExpectation{
                 event.name, event.short_name, event.channel_number,
                 event.time_cycle, event.time_unit, event.type,
                 event.max_daq_list});

@@ -1,0 +1,20 @@
+flowchart LR
+    subgraph rx["Transport 接收线程"]
+        incoming["完整 XCP 包"] --> dispatch["CommandExecutor::OnPacketReceived"]
+    end
+
+    dispatch --> classify["短临界区<br/>识别响应 / 事件 / 服务 / DTO"]
+
+    classify -->|匹配 CRM| wake["唤醒等待中的调用线程<br/>pending 槽完成"]
+    wake --> result["命令返回结果<br/>或抛出 XcpException"]
+
+    classify -.->|EV / SERV| callbacks["释放内部锁后回调 IEventListener"]
+    classify -.->|DTO| dto["测控事件：OnDto"]
+
+    callbacks --> event["OnEvent / OnService<br/>由应用或集成层处理"]
+    dto --> queue[("有界队列<br/>MeasurementSession::OnDto 只复制入队")]
+    queue --> worker["MeasurementSession 解码 worker<br/>DtoEnvelopeDecoder / DecodePayload"]
+    worker --> physical["IMeasurementDatabase::ToPhysical<br/>生成 MeasurementFrame"]
+
+    note1["接收线程不得被用户回调阻塞；<br/>解码和 A2L 换算在 MeasurementSession worker 中完成"]
+    worker -.-> note1

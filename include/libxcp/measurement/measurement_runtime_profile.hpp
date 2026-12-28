@@ -1,48 +1,24 @@
-#ifndef LIBXCP_MEASUREMENT_ADAPTER_MEASUREMENT_RUNTIME_PROFILE_HPP_
-#define LIBXCP_MEASUREMENT_ADAPTER_MEASUREMENT_RUNTIME_PROFILE_HPP_
+#ifndef LIBXCP_MEASUREMENT_RUNTIME_PROFILE_HPP_
+#define LIBXCP_MEASUREMENT_RUNTIME_PROFILE_HPP_
+
+// 测量子系统运行时画像：由从站取证事实决定的 DTO 布局与运行时能力。
+// 本头文件只依赖核心库，不依赖任何 A2L 头；A2L 事件元数据由调用方填入
+// DaqEventExpectation 后传入。
 
 #include <cstdint>
-#include <map>
 #include <span>
 #include <string>
-#include <vector>
 
 #include "libxcp/daq/dto_envelope_types.hpp"
 #include "libxcp/measurement/measurement_database.hpp"
 #include "libxcp/measurement/measurement_result.hpp"
-
 namespace calmcar::xcp {
 
 class MeasurementSession;
 class XcpMaster;
 
-/// @brief 显式收集的 A2L/应用事件通道候选值。
-/// @details 使用 uint64_t 保留原值；超范围候选必须拒绝，不得截断。
-using MeasurementEventBindingCandidates =
-    std::map<std::string, std::vector<std::uint64_t>>;
-
-/// @brief 为测量数据库附加显式校验的事件绑定。
-/// @details 缺少或冲突的绑定会使 Find() 失败；事件通道 0 是有效值。
-class EventBoundMeasurementDatabase final : public IMeasurementDatabase {
-public:
-    EventBoundMeasurementDatabase(IMeasurementDatabase& inner,
-                                  MeasurementEventBindingCandidates bindings);
-
-    MeasurementResult<MeasurementSymbolInfo> Find(
-        std::string_view name) const override;
-    MeasurementResult<MeasurementValue> ToPhysical(
-        std::string_view name, BytesView raw) const override;
-    MeasurementResult<MeasurementValue> ToPhysicalElement(
-        std::string_view name, std::uint64_t element_index,
-        BytesView raw) const override;
-
-private:
-    IMeasurementDatabase& m_inner_;
-    MeasurementEventBindingCandidates m_bindings_;
-};
-
 /// @brief 用于与运行时 GET_DAQ_EVENT_INFO 交叉校验的 A2L EVENT 信息。
-struct A2lEventMetadata {
+struct DaqEventExpectation {
     std::string name;
     std::string short_name;
     std::uint16_t channel{0};
@@ -93,7 +69,7 @@ struct MeasurementRuntimeProfile {
 ///          约定换算，否则保持未知。
 [[nodiscard]] MeasurementResult<MeasurementRuntimeProfile>
 BuildMeasurementRuntimeProfile(
-    XcpMaster& master, std::span<const A2lEventMetadata> a2l_events);
+    XcpMaster& master, std::span<const DaqEventExpectation> a2l_events);
 
 /// @brief 将已验证的运行时配置应用到新建或已停止的会话。
 void ApplyMeasurementRuntimeProfile(
@@ -102,4 +78,4 @@ void ApplyMeasurementRuntimeProfile(
 
 }  // namespace calmcar::xcp
 
-#endif  // LIBXCP_MEASUREMENT_ADAPTER_MEASUREMENT_RUNTIME_PROFILE_HPP_
+#endif  // LIBXCP_MEASUREMENT_RUNTIME_PROFILE_HPP_

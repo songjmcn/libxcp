@@ -23,7 +23,7 @@
 #include <string>
 #include <vector>
 
-#include "liba2l/liba2l_api.hpp"
+#include "a2l_mapping.hpp"
 #include "libxcp/a2l/a2l_result.hpp"
 #include "libxcp/a2l/a2l_types.hpp"
 
@@ -63,10 +63,10 @@ struct StructureLayoutResult {
  *    与 ComputeElementAddress 的线性索引口径天然兼容）。
  */
 [[nodiscard]] StructureLayoutResult BuildStructureLeaves(
-    const std::vector<liba2l::StructInfoDto>& typedef_structs,
-    const std::vector<liba2l::StructInfoDto>& instances,
-    const std::vector<liba2l::TypedefMeasurementDto>& typedefs,
-    const std::vector<liba2l::TypedefCharacteristicDto>&
+    const std::vector<StructInfoSnapshot>& typedef_structs,
+    const std::vector<StructInfoSnapshot>& instances,
+    const std::vector<TypedefMeasurementSnapshot>& typedefs,
+    const std::vector<TypedefCharacteristicSnapshot>&
         typedef_characteristics);
 
 }  // namespace calmcar::xcp::a2l::detail

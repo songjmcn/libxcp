@@ -2,7 +2,7 @@
 // a2l_result.hpp —— C++20 自有 Result<T>/Error（B-19，设计文档 §4.2 附注）
 //
 // 纪律：
-//   1. 异常不跨 liba2l.dll 边界（SDK 侧已捕获并转整型码），桥接层内部同样
+//   1. 异常不跨 libxcp_a2l 边界（SDK 侧已捕获并转整型码），桥接层内部同样
 //      一律用 Result 表达失败，禁止用异常做控制流。
 //   2. ErrorCode / Severity / Phase 为枚举，业务逻辑只匹配枚举，
 //      禁止匹配 message 字符串（LastError() 仅作 UI 展示视图）。
@@ -22,13 +22,15 @@
 #include <variant>
 #include <vector>
 
+#include "libxcp/a2l/a2l_export.h"
+
 namespace calmcar::xcp::a2l {
 
 /**
  * @brief 桥接层统一错误码（B-19）
  *
- * 与 liba2l::ErrorCode 语义对齐但独立定义（R1：SDK 枚举不直接充当领域类型），
- * 映射关系见 a2l_database_impl.cpp 的 MapSdkError()。
+ * 装载器错误码与领域错误码统一（R1：SDK 枚举不直接充当领域类型），
+ * 映射关系见 a2lbridge/src/a2l_mapping.cpp 的 MapSdkError()。
  */
 enum class ErrorCode : std::uint16_t {
     Ok = 0,                     ///< 成功（仅占位，Error 中不会出现）
@@ -48,7 +50,6 @@ enum class ErrorCode : std::uint16_t {
     BadArgument,           ///< 参数非法（空名、越界计数等）
     ParseFailed,           ///< A2L 解析失败（来自 SDK）
     IoError,               ///< 文件读写错误（来自 SDK）
-    AbiMismatch,           ///< liba2l.dll ABI 版本不匹配（R5）
     Internal,              ///< 未分类内部错误
 };
 
@@ -75,13 +76,13 @@ enum class Phase : std::uint8_t {
 };
 
 /// @brief ErrorCode → 可读名称（日志/断言用，不参与业务判断）
-[[nodiscard]] const char* ToString(ErrorCode code) noexcept;
+[[nodiscard]] LIBXCP_A2L_API const char* ToString(ErrorCode code) noexcept;
 
 /// @brief Severity → 可读名称
-[[nodiscard]] const char* ToString(Severity severity) noexcept;
+[[nodiscard]] LIBXCP_A2L_API const char* ToString(Severity severity) noexcept;
 
 /// @brief Phase → 可读名称
-[[nodiscard]] const char* ToString(Phase phase) noexcept;
+[[nodiscard]] LIBXCP_A2L_API const char* ToString(Phase phase) noexcept;
 
 /**
  * @brief 加载期告警（批次15，F6/D4）

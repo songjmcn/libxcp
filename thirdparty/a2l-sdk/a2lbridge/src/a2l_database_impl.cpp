@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "a2l_database_impl.hpp"
-#include "a2l_dto_map.hpp"
+#include "a2l_mapping.hpp"
 #include "libxcp/a2l/compu_method.hpp"
 #include "libxcp/a2l/record_layout.hpp"
 
@@ -151,8 +151,8 @@ namespace detail {
 // ----------------------------------------------------------------------------
 
 A2lDatabaseImpl::A2lDatabaseImpl(
-    std::vector<liba2l::SymbolDto> dtos,
-    std::vector<liba2l::StructInfoDto> structs,
+    std::vector<SymbolSnapshot> dtos,
+    std::vector<StructInfoSnapshot> structs,
     std::unordered_map<std::string, RecordLayoutInfo> record_layouts,
     std::vector<SymbolInfo> leaf_symbols,
     std::vector<LoadWarning> leaf_warnings,
@@ -163,7 +163,7 @@ A2lDatabaseImpl::A2lDatabaseImpl(
     // （同一 F6 纪律："某个事实被放弃了"必须可见）
     m_load_warnings_ = std::move(leaf_warnings);
     m_symbols_.reserve(dtos.size() + structs.size() + leaf_symbols.size());
-    for (const liba2l::SymbolDto& dto : dtos) {
+    for (const SymbolSnapshot& dto : dtos) {
         SymbolInfo info = ConvertSymbol(dto);
         const std::string key = MakeQualifiedKey(info.module_name, info.name);
         m_index_[key] = m_symbols_.size();
@@ -174,7 +174,7 @@ A2lDatabaseImpl::A2lDatabaseImpl(
     // 快照，故 Find/Search 天然可命中；同名冲突时保留
     // MEASUREMENT/CHARACTERISTIC 并跳过结构体条目（B-13
     // 唯一性不猜测，绝不覆盖既有键）。
-    for (const liba2l::StructInfoDto& dto : structs) {
+    for (const StructInfoSnapshot& dto : structs) {
         SymbolInfo info = ConvertStructure(dto);
         const std::string key = MakeQualifiedKey(info.module_name, info.name);
         if (m_index_.find(key) != m_index_.end()) {
@@ -540,8 +540,8 @@ Result<SymbolInfo> A2lDatabaseImpl::Resolve(std::string_view name) const {
 
 /// @brief 工厂：桥接层门面装配快照数据库（内部链接可见）
 std::unique_ptr<A2lDatabaseImpl> MakeDatabase(
-    std::vector<liba2l::SymbolDto> dtos,
-    std::vector<liba2l::StructInfoDto> structs,
+    std::vector<SymbolSnapshot> dtos,
+    std::vector<StructInfoSnapshot> structs,
     std::unordered_map<std::string, RecordLayoutInfo> record_layouts,
     std::vector<SymbolInfo> leaf_symbols,
     std::vector<LoadWarning> leaf_warnings,

@@ -35,7 +35,7 @@ DAQ 数据接收、标定页管理到 A2L 描述文件集成的完整 Master 侧
 | DAQ Packed Mode（V1.5） | `SET/GET_DAQ_PACKED_MODE`（`0xC0,0x01`/`0xC0,0x02`）、按事件/元素打包的测量净荷拆分、运行时 `ReadDaqPackedRuntimeInfo` | ✅ 批次 B4 |
 | Dynamic DAQ 测量 | 变量名 → `MeasurementPlanner` 规划 → 动态 DAQ 落表 → DTO 信封/净荷解码 → 时间戳回卷外推 → `MeasurementFrame` 物理值帧回调 | ✅ v1.0 封板 |
 | DTO 首 ODT 门控（规范 L2496/L2510/L2534） | 解码器按采样周期首 ODT 限定 CTR/TS（相对模式 ODT 号 0、Absolute 模式 PID==FIRST_PID）；非首 ODT 帧不消费这两段，FILL 字节不误读为计数器；保留非规范 Slave 逃生门 | ✅ 批次18 F1 |
-| A2L 集成 | 经 A2L 桥接层（`libxcp::a2lbridge`，基于上游 a2llib）加载 A2L，变量名解析为地址 / CompuMethod / 事件通道 | ✅ 必编组件 |
+| A2L 集成 | 经唯一 A2L 动态库 `libxcp_a2l`（`libxcp::a2l`，基于上游 a2llib）加载 A2L，变量名解析为地址 / CompuMethod / 事件通道 | ✅ 必编组件 |
 | A2L 证据受控化 | `StageTrustedA2lSnapshot`：把 A2L 复制到仅本人可写目录并校验全祖先权限，失败关闭；`ScanA2lTcpCandidate` 受限扫描并与 SDK 双源核对对齐 | ✅ |
 | 标定（Calibration） | CAL/PAG 页查询与切换、段信息/页信息、段冻结、`COPY_CAL_PAGE`、`MODIFY_BITS` 位级修改、块 `DOWNLOAD`、写保护与访问权限错误分类 | ✅ 批次 B1 |
 | 校验和 | `ComputeXcpChecksum`：`ADD_11/12/14`、`CRC_16`、`CRC_16_CITT`；参数不足的算法返回 `nullopt` 而非猜测 | ✅ |
@@ -124,14 +124,14 @@ libxcp/
 │   ├── daq/                    #   dto_envelope_decoder / dto_payload_decoder / daq_timestamp
 │   ├── detail/fs/              #   受控快照文件系统（_win/_posix）
 │   ├── detail/socket/          #   平台 Socket 实现（仅 _win/_posix 两份）
-│   ├── measurement/            #   measurement_planner / measurement_session
+│   ├── measurement/            #   measurement_planner / measurement_session / measurement_runtime_profile
 │   └── program_logging.*       #   工具/示例/测试的进程级日志初始化辅助
 ├── thirdparty/                 # 第三方依赖（未经明确指示不得修改）
 │   ├── a2llib/                 #   git 子模块：上游 A2L 解析库（MIT）
 │   ├── a2l-sdk/                #   A2L 栈构建工程：主树经 add_subdirectory 直接编译（必编）
-│   │   ├── a2lbridge/          #     语义适配层 libxcp_a2lbridge（C++20）
-│   │   ├── adapter/            #     测量适配器 libxcp_measurement_adapter（核心↔桥接层唯一接触点）
-│   │   └── build-sdk.ps1       #     独立 SDK 开发入口：产出 liba2l.dll + 桥接库 + 头树
+│   │   ├── a2lbridge/          #     语义适配层 libxcp_a2lbridge（OBJECT，C++20）
+│   │   ├── adapter/            #     测量适配器 libxcp_measurement_adapter（OBJECT，核心↔桥接层唯一接触点）
+│   │   └── CMakeLists.txt      #     唯一动态库 libxcp_a2l（libxcp::a2l）：桥接+适配+上游 a2l 合成
 │   └── XCPlite/                #   git 子模块：Vector 的开源 XCP Slave（测试对手端）
 ├── tools/                      # 独立工具（LIBXCP_BUILD_TOOLS=ON，不进静态库）
 │   └── xcp_master/             #   A2L 浏览 + UDP/TCP 采样/标定 TUI（FTXUI）
@@ -170,9 +170,9 @@ libxcp/
 | 工具层 | `tools/xcp_master` | 交互式测量/标定前端，复用上述公共组件 |
 
 **依赖隔离**：核心库与测量路径不依赖 A2L——`IMeasurementDatabase` 是核心窄接口，
-A2L 接入是独立 target（`thirdparty/a2l-sdk/adapter/A2lMeasurementDatabase` →
-`libxcp_measurement_adapter`），虽随主工程必编，但隔离由 ctest `A2lIsolation`
-门禁持续校验（扫描主树禁引用 A2L 栈 / 桥接层禁含上游头）。A2L 栈源码经
+A2L 接入经唯一动态库 `libxcp_a2l`（`libxcp::a2l`）提供，虽随主工程必编，但隔离由
+ctest `A2lIsolation` 门禁持续校验（主树禁引用 A2L 栈 / 桥接与 adapter 公开头禁含
+上游 a2llib 与 Boost 头），导出面由 `A2lExportSurface` 门禁持续校验。A2L 栈源码经
 `add_subdirectory(thirdparty/a2l-sdk)` 随主工程直接编译，不再消费预构建准备根。
 
 `tools/xcp_master` 与核心库同样保持单向依赖：
@@ -244,8 +244,8 @@ TCP/UDP 传输层已按平台分文件，公共层不再出现任何原生 Socke
 
 ### 3.2 Release 编译（推荐）
 
-A2L 栈（`liba2l` / `libxcp::a2lbridge` / `libxcp_measurement_adapter`）随主工程
-必编，常规配置无需任何额外开关：
+A2L 栈（唯一动态库 `libxcp_a2l`，别名 `libxcp::a2l`）随主工程必编，常规配置
+无需任何额外开关：
 
 ```bash
 cmake -B cmake-build-release -S . -DCMAKE_BUILD_TYPE=Release
@@ -284,7 +284,7 @@ cmake --build cmake-build-debug --target clean
 ```
 
 安装规则只导出静态库 `libxcp` 与 `include/libxcp` 头树；工具、示例、A2L 运行时
-库不随 `--install` 安装（A2L 运行时按 `build-sdk.ps1` 单独产出）。
+库（`libxcp_a2l`）不随 `--install` 安装（位于构建树的 `thirdparty/a2l-sdk/` 下）。
 
 ### 3.5 构建开关
 
@@ -297,8 +297,9 @@ cmake --build cmake-build-debug --target clean
 | `LIBXCP_ENABLE_LOG` | **OFF** | 启用 `LIBXCP_LOG_INFO/WARNING/ERROR`；ON 时要求 C++20 格式化能力与 glog 0.7.1+ |
 | `LIBXCP_USE_SYSTEM_FMT` | **OFF** | 仅在需要 fmt 回退时生效：优先使用系统 fmt 11 CONFIG 包，而非固定版本 FetchContent |
 
-A2L 桥接层（`thirdparty/a2l-sdk` → `liba2l` / `libxcp::a2lbridge`）与测量适配器
-`libxcp_measurement_adapter` 为**必编组件**，随主工程无条件构建，不再提供任何开关。
+A2L 栈（`thirdparty/a2l-sdk` → 唯一动态库 `libxcp_a2l`，别名 `libxcp::a2l`；
+桥接层/适配层为并入该库的 OBJECT 目标）为**必编组件**，随主工程无条件构建，
+不再提供任何开关。
 Boost 自动发现规则：显式 `-DBoost_DIR=<目录>` > Windows 下 `C:\boost\lib\cmake\Boost-*`
 取版本最新 > `BOOST_ROOT` 环境变量探测；找不到直接报错并给出指引。如需手工指定
 Boost 位置：
@@ -308,8 +309,8 @@ cmake -B cmake-build-release -S . -DCMAKE_BUILD_TYPE=Release `
       -DBoost_DIR=C:/boost/lib/cmake/Boost-1.86.0
 ```
 
-`thirdparty/a2l-sdk/build-sdk.ps1` 保留为独立 SDK 开发入口（单独产出预构建
-SDK 根的场景），不再是主树构建的前置步骤。
+`thirdparty/a2l-sdk/build-sdk.ps1` 独立 SDK 开发入口已删除，`thirdparty/a2l-sdk`
+只作为主树必编子目录。
 
 ### 3.6 日志功能
 
@@ -663,11 +664,14 @@ xcp_master (--a2l <path> | -c/--config <file>) [--host <IPv4> --port <1..65535>]
   `dto_envelope_decoder.hpp`、`dto_payload_decoder.hpp`、`daq_timestamp.hpp`
 - **测量子系统**：`include/libxcp/measurement/`：`measurement_types.hpp`、
   `measurement_result.hpp`、`measurement_database.hpp`、`measurement_planner.hpp`、
-  `measurement_sample.hpp`、`measurement_session.hpp`
+  `measurement_sample.hpp`、`measurement_session.hpp`、`measurement_runtime_profile.hpp`
 - **日志与兼容**：`log.hpp`、`detail/format_compat.hpp`
 - **A2L 桥接**：`thirdparty/a2l-sdk/a2lbridge/include/libxcp/a2l/`（`a2l_bridge.hpp`、
   `ia2l_database.hpp`、`a2l_types.hpp`、`compu_method.hpp`、`record_layout.hpp`、
-  `daq_layout.hpp`、`if_data_xcp.hpp` 等；目标 `libxcp::a2lbridge`）
+  `daq_layout.hpp`、`if_data_xcp.hpp`、`a2l_export.h` 等；目标 `libxcp::a2l`）
+- **A2L 适配**：`thirdparty/a2l-sdk/adapter/include/a2l/`（`a2l_measurement_database.hpp`、
+  `event_bound_measurement_database.hpp`）
+- **导出宏**：`LIBXCP_A2L_API`（`thirdparty/a2l-sdk/a2lbridge/include/libxcp/a2l/a2l_export.h`）
 - **vendored**：`include/vendor/nlohmann_json/`（头文件形式，供工具层解析工程文件，
   公共 API 不暴露其类型）
 

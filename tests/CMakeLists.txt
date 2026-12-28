@@ -187,7 +187,7 @@ if(LIBXCP_BUILD_XCPLITE_SLAVE)
           xcplite_protocol_test.cpp
           xcplite_write_test.cpp
           xcplite_daq_test.cpp
-          # A2L 读取用例：依赖桥接层（libxcp::a2lbridge + 运行期 liba2l.dll）
+          # A2L 读取用例：依赖桥接层（libxcp::a2l 单动态库，运行期复制到同目录）
           xcplite_a2l_read_test.cpp
           # 测量子系统 L3 全链路（v0.9）：桥接 + 适配器 + MeasurementSession
           xcplite_measurement_test.cpp
@@ -196,7 +196,7 @@ if(LIBXCP_BUILD_XCPLITE_SLAVE)
   target_compile_features(XcpliteIntegration PRIVATE cxx_std_20)
   target_link_libraries(XcpliteIntegration PRIVATE
           libxcp::libxcp
-          libxcp::a2lbridge libxcp_measurement_adapter
+          libxcp::a2l
           GTest::gtest
           libxcp_test_main)
   # 夹具与共享类型头的搜索路径（tests/ 与 tests/xcp_test_slave/）
@@ -209,11 +209,7 @@ if(LIBXCP_BUILD_XCPLITE_SLAVE)
   if(MSVC)
     target_compile_options(XcpliteIntegration PRIVATE /utf-8)
   endif()
-  # 运行期寻址：把 liba2l.dll 复制到可执行文件目录（免改 PATH）
-  add_custom_command(TARGET XcpliteIntegration POST_BUILD
-          COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                  "$<TARGET_FILE:liba2l::liba2l>"
-                  "$<TARGET_FILE_DIR:XcpliteIntegration>")
+  # 运行期寻址：把 libxcp_a2l 动态库复制到可执行文件目录（免改 PATH）
 
   # examples 子目录在 tests 之后配置；这里登记源文件与延迟求值的目标路径，
   # 由 examples/xcp_slave_demo/CMakeLists.txt 在目标创建后补充构建依赖。
@@ -232,6 +228,14 @@ if(LIBXCP_BUILD_XCPLITE_SLAVE)
   # 该目标包含从站日志布点的黑盒用例（xcp_slave_demo_integration_test.cpp
   # 的 ServiceEmitsPeriodicHeartbeatLog），需要与示例一致的 0/1 开关。
   libxcp_configure_program_logging(XcpliteIntegration)
+
+  # GoogleTest 在构建期执行该可执行文件以发现用例；必须先注册 DLL 复制，
+  # 并确保复制 POST_BUILD 命令早于 gtest_discover_tests 注册的发现命令。
+  # Windows 下可执行文件找不到 libxcp_a2l.dll 时会以 0xc0000135 退出。
+  add_custom_command(TARGET XcpliteIntegration POST_BUILD
+          COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                  "$<TARGET_FILE:libxcp::a2l>"
+                  "$<TARGET_FILE_DIR:XcpliteIntegration>")
 
   gtest_discover_tests(XcpliteIntegration DISCOVERY_TIMEOUT 120)
 endif()
@@ -272,18 +276,16 @@ set_tests_properties(a2l_gen PROPERTIES
 
 add_executable(A2lSmoke a2l_smoke_test.cpp)
 target_compile_features(A2lSmoke PRIVATE cxx_std_20)
-# 经桥接层消费（libxcp::a2lbridge PUBLIC 传播 liba2l 导入目标的头与链接库）
-target_link_libraries(A2lSmoke PRIVATE libxcp::a2lbridge)
+# 经桥接层消费（libxcp::a2l PUBLIC 传播桥接/adapter 公开头与 C++20 接口）
+target_link_libraries(A2lSmoke PRIVATE libxcp::a2l)
 libxcp_configure_program_logging(A2lSmoke)
-target_compile_definitions(A2lSmoke PRIVATE A2L_GOLDEN_PATH="${A2L_GOLDEN_FILE}")
+target_compile_definitions(A2lSmoke PRIVATE A2L_GOLDEN_PATH="${A2L_GOLDEN_FILE}"
+        A2L_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/a2l")
 if(MSVC)
   target_compile_options(A2lSmoke PRIVATE /utf-8)
 endif()
 
-# 运行期寻址：把 liba2l.dll 复制到可执行文件目录（免改 PATH）
-add_custom_command(TARGET A2lSmoke POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>" "$<TARGET_FILE_DIR:A2lSmoke>")
+# 运行期寻址：把 libxcp_a2l 动态库复制到可执行文件目录（免改 PATH）
 
 add_test(NAME A2lSmoke COMMAND A2lSmoke)
 set_tests_properties(A2lSmoke PROPERTIES FIXTURES_REQUIRED A2lGolden)
@@ -293,7 +295,7 @@ set_tests_properties(A2lSmoke PROPERTIES FIXTURES_REQUIRED A2lGolden)
 # ----------------------------------------------------------------------------
 add_executable(A2lGolden a2l_golden_test.cpp a2l_tcp_alignment_sdk_differential_test.cpp)
 target_compile_features(A2lGolden PRIVATE cxx_std_20)
-target_link_libraries(A2lGolden PRIVATE libxcp::a2lbridge libxcp_test_main
+target_link_libraries(A2lGolden PRIVATE libxcp::a2l libxcp_test_main
         # T-05：需要 libxcp 的 PacketAlignment 强类型与 XcpFrameBytes()，
         # 用以断言 A2L PACKET_ALIGNMENT 贯通到本侧 Tail 公式
         libxcp::libxcp)
@@ -308,9 +310,6 @@ target_include_directories(A2lGolden PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 if(MSVC)
   target_compile_options(A2lGolden PRIVATE /utf-8)
 endif()
-add_custom_command(TARGET A2lGolden POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>" "$<TARGET_FILE_DIR:A2lGolden>")
 add_test(NAME A2lGolden COMMAND A2lGolden)
 set_tests_properties(A2lGolden PROPERTIES FIXTURES_REQUIRED A2lGolden
         TIMEOUT 300)
@@ -323,16 +322,13 @@ set_tests_properties(A2lGolden PROPERTIES FIXTURES_REQUIRED A2lGolden
 add_executable(A2lE2E a2l_e2e_test.cpp udp_test_slave.cpp)
 target_compile_features(A2lE2E PRIVATE cxx_std_20)
 target_link_libraries(A2lE2E PRIVATE
-        libxcp::libxcp libxcp::a2lbridge libxcp_test_main)
+        libxcp::libxcp libxcp::a2l libxcp_test_main)
 target_compile_definitions(A2lE2E PRIVATE
         A2L_GOLDEN_DIR="${A2L_GOLDEN_DIR}")
 target_include_directories(A2lE2E PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 if(MSVC)
   target_compile_options(A2lE2E PRIVATE /utf-8)
 endif()
-add_custom_command(TARGET A2lE2E POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>" "$<TARGET_FILE_DIR:A2lE2E>")
 add_test(NAME A2lE2E COMMAND A2lE2E)
 set_tests_properties(A2lE2E PROPERTIES FIXTURES_REQUIRED A2lGolden
         TIMEOUT 300)
@@ -340,12 +336,12 @@ set_tests_properties(A2lE2E PROPERTIES FIXTURES_REQUIRED A2lGolden
 # ----------------------------------------------------------------------------
 # MeasurementAdapterTest —— A2L 测量数据库适配器（v0.5）：
 # 用内存 Fake IA2lDatabase 校验 Find/ToPhysical 的桥接层→核心映射与错误透传。
-# 链接 libxcp_measurement_adapter（适配器副产物），不并入 libxcp_tests。
+# 链接 libxcp::a2l（适配器副产物），不并入 libxcp_tests。
 # ----------------------------------------------------------------------------
 add_executable(MeasurementAdapterTest measurement_adapter_test.cpp)
 target_compile_features(MeasurementAdapterTest PRIVATE cxx_std_20)
 target_link_libraries(MeasurementAdapterTest PRIVATE
-        libxcp_measurement_adapter
+        libxcp::a2l
         GTest::gtest
         libxcp_test_main)
 target_include_directories(MeasurementAdapterTest PRIVATE
@@ -353,11 +349,24 @@ target_include_directories(MeasurementAdapterTest PRIVATE
 if(MSVC)
   target_compile_options(MeasurementAdapterTest PRIVATE /utf-8)
 endif()
-add_custom_command(TARGET MeasurementAdapterTest POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>"
-                "$<TARGET_FILE_DIR:MeasurementAdapterTest>")
 gtest_discover_tests(MeasurementAdapterTest DISCOVERY_TIMEOUT 60)
+
+# ----------------------------------------------------------------------------
+# MeasurementRuntimeProfileTest —— 运行时画像核心侧（原 adapter ③④）：
+# 只链接核心 libxcp，验证从站取证、校验顺序与 Profile 应用；不依赖 A2L 栈。
+# ----------------------------------------------------------------------------
+add_executable(MeasurementRuntimeProfileTest measurement_runtime_profile_test.cpp)
+target_compile_features(MeasurementRuntimeProfileTest PRIVATE cxx_std_20)
+target_link_libraries(MeasurementRuntimeProfileTest PRIVATE
+        libxcp::libxcp
+        GTest::gtest
+        libxcp_test_main)
+target_include_directories(MeasurementRuntimeProfileTest PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR})
+if(MSVC)
+  target_compile_options(MeasurementRuntimeProfileTest PRIVATE /utf-8)
+endif()
+gtest_discover_tests(MeasurementRuntimeProfileTest DISCOVERY_TIMEOUT 60)
 
 # ----------------------------------------------------------------------------
 # T9 性能基线（批次13 T13-16/T13-17）：≥5 MB 合成 A2L，**只记基线不设 SLA**。
@@ -397,8 +406,33 @@ set_tests_properties(a2l_ui_perf_gen PROPERTIES
 add_test(NAME A2lIsolation
          COMMAND ${CMAKE_COMMAND}
                  "-DA2L_BRIDGE_DIR=${CMAKE_SOURCE_DIR}/thirdparty/a2l-sdk/a2lbridge"
+                 "-DA2L_ADAPTER_INCLUDE_DIR=${CMAKE_SOURCE_DIR}/thirdparty/a2l-sdk/adapter/include"
                  "-DLIBXCP_ROOT_DIR=${CMAKE_SOURCE_DIR}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/a2l_isolation_check.cmake")
+
+# ----------------------------------------------------------------------------
+# A2L 导出面门禁（WP4 / R4 单 DLL）：只允许公开头 LIBXCP_A2L_API 标注的接口
+# 外露；禁止 Boost/上游/DTO 泄漏与核心库符号进入导出表。
+# ----------------------------------------------------------------------------
+if(WIN32)
+  set(_a2l_export_platform WINDOWS)
+  find_program(_a2l_dumpbin NAMES dumpbin)
+  if(NOT _a2l_dumpbin AND CMAKE_LINKER)
+    get_filename_component(_a2l_linker_dir "${CMAKE_LINKER}" DIRECTORY)
+    set(_a2l_dumpbin "${_a2l_linker_dir}/dumpbin.exe")
+  endif()
+elseif(APPLE)
+  set(_a2l_export_platform APPLE)
+else()
+  set(_a2l_export_platform LINUX)
+endif()
+add_test(NAME A2lExportSurface
+         COMMAND ${CMAKE_COMMAND}
+                 "-DA2L_SHARED_LIB=$<TARGET_FILE:libxcp::a2l>"
+                 "-DA2L_PLATFORM=${_a2l_export_platform}"
+                 "-DA2L_NM=${CMAKE_NM}"
+                 "-DA2L_DUMPBIN=${_a2l_dumpbin}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/a2l_export_surface_check.cmake")
 
 # XCP Master CLI tool smoke tests (requires LIBXCP_BUILD_TOOLS=ON).
 if(LIBXCP_BUILD_TOOLS)
@@ -462,7 +496,7 @@ if(LIBXCP_BUILD_TOOLS)
   # B-T5：传输层选择解析层使用 `XcpProtocolVersion::ToString()` 等实现符号，
   # 故需链接 libxcp 本体（a2lbridge 自身不导出这些符号）。
   target_link_libraries(XcpMasterSymbolPolicyTest PRIVATE
-          libxcp::libxcp libxcp::a2lbridge GTest::gtest libxcp_test_main
+          libxcp::libxcp libxcp::a2l GTest::gtest libxcp_test_main
           Threads::Threads)
   if(MSVC)
     target_compile_options(XcpMasterSymbolPolicyTest PRIVATE /utf-8)
@@ -484,7 +518,7 @@ if(LIBXCP_BUILD_TOOLS)
           ${CMAKE_CURRENT_SOURCE_DIR}
           ${PROJECT_SOURCE_DIR}/include/vendor/nlohmann_json)
   target_link_libraries(XcpMasterConnectionTest PRIVATE
-          libxcp::libxcp libxcp::a2lbridge libxcp_measurement_adapter
+          libxcp::libxcp libxcp::a2l
           GTest::gtest libxcp_test_main Threads::Threads)
   if(MSVC)
     target_compile_options(XcpMasterConnectionTest PRIVATE /utf-8)
@@ -518,7 +552,7 @@ if(LIBXCP_BUILD_TOOLS)
     target_include_directories(XcpMasterRenderBenchTest PRIVATE
             ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
     target_link_libraries(XcpMasterRenderBenchTest PRIVATE
-            libxcp::a2lbridge ftxui::ftxui GTest::gtest libxcp_test_main
+            libxcp::a2l ftxui::ftxui GTest::gtest libxcp_test_main
             libxcp::format)
     target_compile_definitions(XcpMasterRenderBenchTest PRIVATE
             # 40 MB 合成样本（约 198k 符号）的路径；也可用环境变量
@@ -527,11 +561,7 @@ if(LIBXCP_BUILD_TOOLS)
     if(MSVC)
       target_compile_options(XcpMasterRenderBenchTest PRIVATE /utf-8)
     endif()
-    # liba2l 由 A2lBridge 运行时加载，须与测试可执行文件同目录。
-    add_custom_command(TARGET XcpMasterRenderBenchTest POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "$<TARGET_FILE:liba2l::liba2l>"
-                    "$<TARGET_FILE_DIR:XcpMasterRenderBenchTest>")
+    # libxcp_a2l 动态库须与测试可执行文件同目录（桥接层已并入该库，无需单独加载）。
     # 三条用例共用同一个 40 MB 样本夹具（a2l_ui_perf_gen 生成；缺失时检索用例
     # 自行跳过）。gtest_discover_tests 在构建期发现用例名，故夹具属性按目标整体设置。
     gtest_discover_tests(XcpMasterRenderBenchTest DISCOVERY_TIMEOUT 60
@@ -570,15 +600,11 @@ gtest_discover_tests(TransportSelectionStandaloneTest DISCOVERY_TIMEOUT 60)
 add_executable(A2lCalibrationAccessTest a2l_calibration_access_test.cpp)
 target_compile_features(A2lCalibrationAccessTest PRIVATE cxx_std_20)
 target_link_libraries(A2lCalibrationAccessTest PRIVATE
-        libxcp::a2lbridge GTest::gtest libxcp_test_main)
+        libxcp::a2l GTest::gtest libxcp_test_main)
 if(MSVC)
   target_compile_options(A2lCalibrationAccessTest PRIVATE /utf-8)
 endif()
-# 运行期寻址：把 liba2l.dll 复制到可执行文件目录（免改 PATH）
-add_custom_command(TARGET A2lCalibrationAccessTest POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>"
-                "$<TARGET_FILE_DIR:A2lCalibrationAccessTest>")
+# 运行期寻址：把 libxcp_a2l 动态库复制到可执行文件目录（免改 PATH）
 gtest_discover_tests(A2lCalibrationAccessTest DISCOVERY_TIMEOUT 120)
 
 # ----------------------------------------------------------------------------
@@ -588,14 +614,10 @@ gtest_discover_tests(A2lCalibrationAccessTest DISCOVERY_TIMEOUT 120)
 add_executable(A2lIfDataConflictTest a2l_if_data_conflict_test.cpp)
 target_compile_features(A2lIfDataConflictTest PRIVATE cxx_std_20)
 target_link_libraries(A2lIfDataConflictTest PRIVATE
-        libxcp::a2lbridge GTest::gtest libxcp_test_main)
+        libxcp::a2l GTest::gtest libxcp_test_main)
 if(MSVC)
   target_compile_options(A2lIfDataConflictTest PRIVATE /utf-8)
 endif()
-add_custom_command(TARGET A2lIfDataConflictTest POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>"
-                "$<TARGET_FILE_DIR:A2lIfDataConflictTest>")
 gtest_discover_tests(A2lIfDataConflictTest DISCOVERY_TIMEOUT 120)
 
 # ----------------------------------------------------------------------------
@@ -605,14 +627,10 @@ gtest_discover_tests(A2lIfDataConflictTest DISCOVERY_TIMEOUT 120)
 add_executable(A2lDaqEventListsTest a2l_daq_event_lists_test.cpp)
 target_compile_features(A2lDaqEventListsTest PRIVATE cxx_std_20)
 target_link_libraries(A2lDaqEventListsTest PRIVATE
-        libxcp::a2lbridge GTest::gtest libxcp_test_main)
+        libxcp::a2l GTest::gtest libxcp_test_main)
 if(MSVC)
   target_compile_options(A2lDaqEventListsTest PRIVATE /utf-8)
 endif()
-add_custom_command(TARGET A2lDaqEventListsTest POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>"
-                "$<TARGET_FILE_DIR:A2lDaqEventListsTest>")
 gtest_discover_tests(A2lDaqEventListsTest DISCOVERY_TIMEOUT 120)
 
 # ----------------------------------------------------------------------------
@@ -622,14 +640,10 @@ gtest_discover_tests(A2lDaqEventListsTest DISCOVERY_TIMEOUT 120)
 add_executable(A2lMultiEndpointTest a2l_multi_endpoint_test.cpp)
 target_compile_features(A2lMultiEndpointTest PRIVATE cxx_std_20)
 target_link_libraries(A2lMultiEndpointTest PRIVATE
-        libxcp::a2lbridge GTest::gtest libxcp_test_main)
+        libxcp::a2l GTest::gtest libxcp_test_main)
 if(MSVC)
   target_compile_options(A2lMultiEndpointTest PRIVATE /utf-8)
 endif()
-add_custom_command(TARGET A2lMultiEndpointTest POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>"
-                "$<TARGET_FILE_DIR:A2lMultiEndpointTest>")
 gtest_discover_tests(A2lMultiEndpointTest DISCOVERY_TIMEOUT 120)
 
 # ----------------------------------------------------------------------------
@@ -641,14 +655,10 @@ add_executable(A2lMissingNonA2lIncludeTest
         a2l_missing_non_a2l_include_test.cpp)
 target_compile_features(A2lMissingNonA2lIncludeTest PRIVATE cxx_std_20)
 target_link_libraries(A2lMissingNonA2lIncludeTest PRIVATE
-        libxcp::a2lbridge GTest::gtest libxcp_test_main)
+        libxcp::a2l GTest::gtest libxcp_test_main)
 if(MSVC)
   target_compile_options(A2lMissingNonA2lIncludeTest PRIVATE /utf-8)
 endif()
-add_custom_command(TARGET A2lMissingNonA2lIncludeTest POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>"
-                "$<TARGET_FILE_DIR:A2lMissingNonA2lIncludeTest>")
 gtest_discover_tests(A2lMissingNonA2lIncludeTest DISCOVERY_TIMEOUT 120)
 
 # Boost.Locale-backed A2L log timestamp compatibility test.
@@ -662,7 +672,7 @@ gtest_discover_tests(A2lLogTimestampTest DISCOVERY_TIMEOUT 60)
 
 # include 解析失败的日志通道：缺失 `.a2l` include 必须经 `A2lLogStream`（kError）
 # 留下一条记录，而不是只抛异常。用例直接链接 a2llib 的静态目标 `a2l`，因为
-# `A2lLogStream` 未从 liba2l.dll 导出，桥接层用例注册的回调落在另一份副本上。
+# `A2lLogStream` 未从 libxcp_a2l.dll 导出，桥接层用例注册的回调落在另一份副本上。
 add_executable(A2lIncludeLogTest a2l_include_log_test.cpp)
 target_compile_features(A2lIncludeLogTest PRIVATE cxx_std_20)
 target_link_libraries(A2lIncludeLogTest PRIVATE
@@ -671,6 +681,38 @@ if(MSVC)
   target_compile_options(A2lIncludeLogTest PRIVATE /utf-8)
 endif()
 gtest_discover_tests(A2lIncludeLogTest DISCOVERY_TIMEOUT 60)
+
+# ----------------------------------------------------------------------------
+# A2lBridgeRobustnessTest —— 蓝军整改桥接层回归（B1/B2/B6/B11）
+# 公开 API 用例：链接唯一 A2L 动态库 libxcp::a2l；语料内联，不依赖 golden 夹具。
+# ----------------------------------------------------------------------------
+add_executable(A2lBridgeRobustnessTest a2l_bridge_robustness_test.cpp)
+target_compile_features(A2lBridgeRobustnessTest PRIVATE cxx_std_20)
+target_link_libraries(A2lBridgeRobustnessTest PRIVATE
+        libxcp::a2l GTest::gtest libxcp_test_main)
+if(MSVC)
+  target_compile_options(A2lBridgeRobustnessTest PRIVATE /utf-8)
+endif()
+gtest_discover_tests(A2lBridgeRobustnessTest DISCOVERY_TIMEOUT 60)
+
+# ----------------------------------------------------------------------------
+# A2lConversionDeterminismTest —— 蓝军整改 B7：跨模块同名 COMPU_METHOD 确定性
+# A2lLoader 是内部符号（未从 libxcp_a2l 导出），仿 A2lIncludeLogTest 先例直接
+# 链接桥接层对象库 libxcp_a2lbridge 与上游静态目标 a2l；定义 BUILDING_DLL 使
+# Windows 下公开符号的 dllexport/dllimport 属性与对象库编译口径一致。
+# ----------------------------------------------------------------------------
+add_executable(A2lConversionDeterminismTest a2l_conversion_determinism_test.cpp)
+target_compile_features(A2lConversionDeterminismTest PRIVATE cxx_std_20)
+target_include_directories(A2lConversionDeterminismTest PRIVATE
+        ${PROJECT_SOURCE_DIR}/thirdparty/a2l-sdk/a2lbridge/src)
+target_compile_definitions(A2lConversionDeterminismTest PRIVATE
+        LIBXCP_A2L_BUILDING_DLL)
+target_link_libraries(A2lConversionDeterminismTest PRIVATE
+        libxcp_a2lbridge a2l Boost::locale GTest::gtest libxcp_test_main)
+if(MSVC)
+  target_compile_options(A2lConversionDeterminismTest PRIVATE /utf-8)
+endif()
+gtest_discover_tests(A2lConversionDeterminismTest DISCOVERY_TIMEOUT 60)
 
 if(LIBXCP_ENABLE_LOG)
   # 独立探针用于黑盒检查日志文件、标准流隔离、不可写目录与 discovery。
@@ -771,3 +813,29 @@ if(MSVC)
 endif()
 gtest_discover_tests(XcpV15AlignmentInteropTest DISCOVERY_TIMEOUT 60
                      PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+
+# ----------------------------------------------------------------------------
+# 运行期寻址：唯一 A2L 动态库 libxcp_a2l 复制到各测试可执行文件同目录
+# （Windows 无 RPATH；各用例免改 PATH）。
+# ----------------------------------------------------------------------------
+foreach(_a2l_test_target IN ITEMS
+        A2lCalibrationAccessTest
+        A2lBridgeRobustnessTest
+        A2lDaqEventListsTest
+        A2lE2E
+        A2lGolden
+        A2lIfDataConflictTest
+        A2lMissingNonA2lIncludeTest
+        A2lMultiEndpointTest
+        A2lSmoke
+        MeasurementAdapterTest
+        XcpMasterRenderBenchTest
+        XcpMasterTcpIntegration
+        )
+  if(TARGET ${_a2l_test_target})
+    add_custom_command(TARGET ${_a2l_test_target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:libxcp::a2l>"
+                    "$<TARGET_FILE_DIR:${_a2l_test_target}>")
+  endif()
+endforeach()

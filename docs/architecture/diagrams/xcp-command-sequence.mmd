@@ -1,0 +1,33 @@
+sequenceDiagram
+    autonumber
+    participant C as 调用方
+    participant M as XcpMaster
+    participant E as CommandExecutor
+    participant S as Session
+    participant K as CommandCodec
+    participant T as IXcpTransport
+    participant R as Transport 接收线程
+    participant P as ResponseParser
+
+    C->>M: 调用业务 API
+    M->>E: 提交命令
+    E->>S: 占用唯一 pending 槽
+    E->>K: 编码请求
+    K-->>E: XCP 命令字节
+    E->>T: Send(命令字节)
+    Note over E: 释放锁并等待响应 / 超时
+
+    alt 在超时前收到匹配响应
+        R->>E: OnPacketReceived(packet)
+        E->>S: 取得 pending 槽上下文
+        E->>P: 解析响应并匹配请求
+        P-->>E: 匹配结果
+        E->>S: 清除 pending 槽
+        E-->>M: 唤醒并返回命令结果
+        M-->>C: 返回结果
+    else 超时或通道错误
+        E->>S: 按 RecoveryPolicy 进入恢复 / 失败流程
+        Note over E,S: 需要时发送 SYNCH 并等待 ERR_CMD_SYNCH；不可恢复则 Fail(reason)
+        E-->>M: XcpException
+        M-->>C: 抛出异常
+    end

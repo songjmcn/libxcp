@@ -1,0 +1,46 @@
+flowchart TB
+    subgraph apps["可编译示例与命令行工具"]
+        tool["xcp_master<br/>交互式 TUI"]:::app
+        tcpDemo["xcp_master_tcp<br/>TCP 测量 + 显式标定写回读"]:::app
+        udpDemo["xcp_master_udp / cpp_demo<br/>UDP 官方示例对手端"]:::app
+        measureDemo["measurement_demo<br/>UPLOAD → A2L → MeasurementSession"]:::app
+        integration["xcp_integration_demo<br/>测量 / 标定 / CAL 页 API"]:::app
+    end
+
+    subgraph slaves["测试从站与仿真对手端"]
+        slave22["xcp_slave_demo<br/>XCPlite V2.2 / UDP·TCP"]:::slave
+        slave12["xcp_slave_demo_v12<br/>XCPlite V1.2 / 传输层 1.4"]:::slave
+        al15["xcp_v15_alignment_slave<br/>传输层 1.5 对齐"]:::slave
+        fake["xcp_test_slave / fake socket<br/>无真实网络"]:::slave
+    end
+
+    subgraph suites["测试层次"]
+        unit["libxcp_tests<br/>协议、命令、会话、传输解码、A2L、测量单测"]:::test
+        platform["TcpFakeSocketTest / SocketPlatformBoundary<br/>平台 socket 边界"]:::test
+        a2l["A2lSmoke / A2lGolden / A2lE2E<br/>A2lIsolation / A2lExportSurface"]:::test
+        interop["XcpliteIntegration / XcpliteV12InteropTest<br/>XcpV15AlignmentInteropTest"]:::test
+        wiring["XcpMasterWiring<br/>Python pty + 双从站 TCP 端到端"]:::test
+        tsan["sanitize-thread<br/>ThreadSanitizer：单测 + 接线"]:::test
+    end
+
+    tool -->|"TCP / UDP"| slave22
+    tcpDemo -->|"自动启动"| slave22
+    udpDemo -->|"UDP"| slave22
+    measureDemo --> udpDemo
+    integration -->|"UDP / TCP"| slave22
+
+    unit --> fake
+    platform --> fake
+    a2l --> fake
+    interop --> slave22
+    interop --> slave12
+    interop --> al15
+    wiring --> tool
+    wiring --> slave22
+    wiring -.->|"结果 / 错误路径"| slave12
+    tsan -.->|"同一套可执行目标"| unit
+    tsan -.->|"同一套可执行目标"| wiring
+
+    classDef app fill:#fff7e6,stroke:#b7791f,color:#5c3b00
+    classDef slave fill:#f3f4f6,stroke:#4b5563,color:#1f2937
+    classDef test fill:#eef4ff,stroke:#3b6fb6,color:#172033

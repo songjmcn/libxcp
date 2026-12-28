@@ -10,7 +10,7 @@ add_executable(xcp_master_tcp
 target_compile_features(xcp_master_tcp PRIVATE cxx_std_20)
 target_link_libraries(xcp_master_tcp PRIVATE
         libxcp::libxcp
-        libxcp::a2lbridge)
+        libxcp::a2l)
 target_compile_definitions(xcp_master_tcp PRIVATE
         XCP_SLAVE_DEMO_EXECUTABLE="$<TARGET_FILE:xcp_slave_demo>")
 add_dependencies(xcp_master_tcp xcp_slave_demo)
@@ -24,10 +24,6 @@ if(MSVC)
 endif()
 
 # A2L 桥接库的运行期动态库与示例程序放在一起，免去用户手动设置 PATH。
-add_custom_command(TARGET xcp_master_tcp POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "$<TARGET_FILE:liba2l::liba2l>"
-                "$<TARGET_FILE_DIR:xcp_master_tcp>")
 
 # 黑盒测试位于 tests/，覆盖自动模式及外部端点写入保留值。
 if(LIBXCP_BUILD_TESTS)
@@ -37,7 +33,7 @@ if(LIBXCP_BUILD_TESTS)
   target_compile_features(XcpMasterTcpIntegration PRIVATE cxx_std_20)
   target_link_libraries(XcpMasterTcpIntegration PRIVATE
           libxcp::libxcp
-          libxcp::a2lbridge
+          libxcp::a2l
           GTest::gtest
           libxcp_test_main)
   target_include_directories(XcpMasterTcpIntegration PRIVATE
@@ -53,12 +49,14 @@ if(LIBXCP_BUILD_TESTS)
   if(MSVC)
     target_compile_options(XcpMasterTcpIntegration PRIVATE /utf-8)
   endif()
-  add_custom_command(TARGET XcpMasterTcpIntegration POST_BUILD
-          COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                  "$<TARGET_FILE:liba2l::liba2l>"
-                  "$<TARGET_FILE_DIR:XcpMasterTcpIntegration>")
   include(GoogleTest)
   gtest_discover_tests(XcpMasterTcpIntegration
           DISCOVERY_TIMEOUT 60
           PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
 endif()
+
+# 运行期寻址：唯一 A2L 动态库 libxcp_a2l 复制到可执行文件同目录（Windows 无 RPATH）
+add_custom_command(TARGET xcp_master_tcp POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:libxcp::a2l>"
+                "$<TARGET_FILE_DIR:xcp_master_tcp>")

@@ -19,6 +19,8 @@
 
 #include "libxcp/measurement/measurement_database.hpp"
 
+#include "libxcp/a2l/a2l_export.h"
+
 namespace calmcar::xcp {
 
 namespace a2l {
@@ -36,7 +38,7 @@ class IA2lDatabase;  // 仅前置声明；实现转换在 .cpp 完成
  * @endcode
  * 生命周期：适配器持有对 `IA2lDatabase` 的引用，Bridge/数据库须长于适配器。
  */
-class A2lMeasurementDatabase : public IMeasurementDatabase {
+class LIBXCP_A2L_API A2lMeasurementDatabase : public IMeasurementDatabase {
 public:
     /**
      * @brief 构造适配器

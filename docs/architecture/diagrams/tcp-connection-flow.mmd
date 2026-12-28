@@ -1,0 +1,33 @@
+sequenceDiagram
+    autonumber
+    participant C as 调用方 / xcp_master
+    participant S as TransportSelection
+    participant N as NegotiateTcpFraming
+    participant F as VerifyTcpFramingCandidate
+    participant P as XCP 对端
+    participant M as 正式 XcpMaster
+
+    C->>S: CLI / 工程文件 / 可信 A2L 事实
+    S-->>C: ResolvedTransportSelection
+    Note over C: wire_profile_auto 时先按证据排序候选；不更改候选顺序
+
+    loop 每个候选只尝试一次（每次新连接）
+        C->>N: 候选列表 + attempt 谓词
+        N->>F: attempt(candidate)
+        F->>P: 新建 TcpTransport + XcpMaster.Connect + GET_STATUS
+        P-->>F: 响应 / 拒绝 / 超时 / 断开
+        F-->>F: 关闭验证连接并归类三态
+        F-->>N: FramingVerdict + 原因 + 耗时
+        alt Accepted
+            N-->>C: 停止扫描，返回胜出候选与全部尝试记录
+        else Rejected / Inconclusive
+            N->>N: 记录本次尝试，继续下一个候选
+        end
+    end
+
+    alt 存在 Accepted 候选
+        C->>M: 另起一条新连接建立正式会话
+        M->>P: Open / Connect / 业务命令
+    else 无可用候选
+        C-->>C: 输出候选尝试摘要与失败码
+    end

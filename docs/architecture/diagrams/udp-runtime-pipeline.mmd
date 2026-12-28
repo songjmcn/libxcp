@@ -1,0 +1,12 @@
+flowchart LR
+    caller["上层 CommandExecutor / XcpMaster"] -->|"Send(xcp_packet)"| tx["UdpTransport 发送侧<br/>4 B Header + XCP Packet"]
+    tx --> socket["UDP socket"]
+    socket --> rx["UdpTransport 接收线程<br/>recvfrom → 一个数据报"]
+    rx --> decode["DecodeUdpDatagram(Aligned)<br/>udp_header_codec：LEN / CTR，0..N 帧"]
+    decode --> callback["IPacketListener::OnPacketReceived<br/>每个完整 XCP Packet 调一次"]
+    decode -->|"malformed"| warn["OnTransportWarning<br/>丢弃当前数据报"]
+    callback --> caller
+    warn --> caller
+    cfg["UdpTransportConfig<br/>本地 / 远端端点、最大长度<br/>strict_remote_port"] -.-> socket
+    note["UDP 以数据报边界切帧；socket 包边界比 PACKET_ALIGNMENT 更可靠，<br/>对齐值用于帧布局与诊断，不用于猜测数据报边界"]
+    decode -.-> note
