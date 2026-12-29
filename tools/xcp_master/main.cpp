@@ -14,6 +14,7 @@
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <ctime>
 #include <cstdlib>
@@ -45,12 +46,15 @@
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include "calibration_policy.hpp"
 #include "cli_options.hpp"
 #include "cli_selection.hpp"
 #include "connection_controller.hpp"
 #include "connection_policy.hpp"
 #include "include_resolver.hpp"
+#include "mcap_recorder.hpp"
 #include "transport_sniff.hpp"
 #include "preview_refresh.hpp"
 #include "project_file.hpp"
@@ -603,6 +607,128 @@ bool ParsePhysical(std::string_view text, PhysicalValue& value) {
 struct ListedSymbol {
     SymbolInfo info;
 };
+
+/**
+ * @brief ConversionKind → 设计 §4.2 的 kind 文本（Schema conversion.kind）。
+ * @param kind A2L 归一化换算类别。
+ * @return 类别名字符串；未知取值返回 "Unknown"。
+ */
+[[nodiscard]] std::string ConversionKindName(
+    calmcar::xcp::a2l::ConversionKind kind) {
+    using calmcar::xcp::a2l::ConversionKind;
+    switch (kind) {
+        case ConversionKind::Identical: return "Identical";
+        case ConversionKind::Linear: return "Linear";
+        case ConversionKind::RatFunc: return "RatFunc";
+        case ConversionKind::TabIntp: return "TabIntp";
+        case ConversionKind::TabNoIntp: return "TabNoIntp";
+        case ConversionKind::TabVerb: return "TabVerb";
+        case ConversionKind::FormulaUnsupported: return "FormulaUnsupported";
+        case ConversionKind::None: return "None";
+    }
+    return "Unknown";
+}
+
+/**
+ * @brief PhysicalValue → JSON（整型保持 int64/uint64 精度，不统一转 double）。
+ * @param value 物理值 variant（int64/uint64/double/string/bool）。
+ * @return 对应的 JSON 数字/字符串/布尔值。
+ */
+[[nodiscard]] nlohmann::json PhysicalValueToJson(const PhysicalValue& value) {
+    return std::visit(
+        [](const auto& item) -> nlohmann::json { return item; }, value);
+}
+
+/**
+ * @brief ConversionInfo → 录制 Schema 的 conversion 对象（设计 §4.2）。
+ * @param conversion A2L 换算描述。
+ * @return JSON：compu_method/unit/kind + 按类别的 payload（系数/表格/公式）
+ *         + limits（lower/upper 数组，可为空）。
+ * @details 字段原样保留供离线重换算；payload 分支按 kind 选择，monostate
+ *          （Identical/None）不产生 payload 键。
+ */
+[[nodiscard]] nlohmann::json ConversionToJson(
+    const calmcar::xcp::a2l::ConversionInfo& conversion) {
+    namespace a2l = calmcar::xcp::a2l;
+    nlohmann::json result;
+    result["compu_method"] = conversion.compu_method_name;
+    result["unit"] = conversion.unit;
+    result["kind"] = ConversionKindName(conversion.kind);
+    if (const auto* linear =
+            std::get_if<a2l::LinearCoefficients>(&conversion.payload)) {
+        result["coefficients"] = {
+            {"c", linear->c}, {"o", linear->o}, {"f", linear->f}};
+    } else if (const auto* rational =
+                   std::get_if<a2l::RatFuncCoefficients>(&conversion.payload)) {
+        result["coefficients"] = {{"n1", rational->n1}, {"n2", rational->n2},
+                                  {"n3", rational->n3}, {"d1", rational->d1},
+                                  {"d2", rational->d2}, {"d3", rational->d3}};
+    } else if (const auto* table =
+                   std::get_if<std::vector<a2l::ConversionTableEntry>>(
+                       &conversion.payload)) {
+        nlohmann::json entries = nlohmann::json::array();
+        for (const auto& entry : *table) {
+            entries.push_back(nlohmann::json{
+                {"input_min", entry.input_min},
+                {"input_max", entry.input_max},
+                {"numeric_output", entry.numeric_output},
+                {"output", PhysicalValueToJson(entry.output)}});
+        }
+        result["table"] = std::move(entries);
+    } else if (const auto* formula =
+                   std::get_if<std::string>(&conversion.payload)) {
+        result["formula"] = *formula;
+    }
+    result["limits"] = {{"lower", conversion.lower_limits},
+                        {"upper", conversion.upper_limits}};
+    return result;
+}
+
+/**
+ * @brief MemorySegmentInfo → 录制 Schema 的 memory_segment 对象（设计 §4.2）。
+ * @param segment A2L 内存段事实（含 XCP PAGE 声明）。
+ * @return JSON 对象：段地址/大小/扩展/段号 + pages 数组（读写访问文本）。
+ */
+[[nodiscard]] nlohmann::json MemorySegmentToJson(
+    const calmcar::xcp::a2l::MemorySegmentInfo& segment) {
+    namespace a2l = calmcar::xcp::a2l;
+    nlohmann::json result;
+    result["module"] = segment.module_name;
+    result["name"] = segment.name;
+    result["address"] = segment.address;
+    result["size"] = segment.size;
+    result["address_extension"] = segment.address_extension;
+    result["segment_number"] = segment.segment_number;
+    result["page_count"] = segment.page_count;
+    result["has_xcp_segment"] = segment.has_xcp_segment;
+    nlohmann::json pages = nlohmann::json::array();
+    for (const auto& page : segment.pages) {
+        const char* write_access = "Unknown";
+        switch (page.xcp_write_access) {
+            case a2l::XcpPageWriteAccess::NotAllowed:
+                write_access = "NotAllowed";
+                break;
+            case a2l::XcpPageWriteAccess::WithoutEcuOnly:
+                write_access = "WithoutEcuOnly";
+                break;
+            case a2l::XcpPageWriteAccess::WithEcuOnly:
+                write_access = "WithEcuOnly";
+                break;
+            case a2l::XcpPageWriteAccess::DontCare:
+                write_access = "DontCare";
+                break;
+            case a2l::XcpPageWriteAccess::Unknown:
+                break;
+        }
+        pages.push_back(nlohmann::json{
+            {"number", page.number},
+            {"ecu_access", page.ecu_access},
+            {"xcp_read_access", page.xcp_read_access},
+            {"xcp_write_access", write_access}});
+    }
+    result["pages"] = std::move(pages);
+    return result;
+}
 
 class CliApp {
 public:
@@ -3370,6 +3496,8 @@ private:
             StartWatch();
         } else if (command == "stop") {
             StopWatch();
+        } else if (command == "record") {
+            RecordCommand(input);
         } else if (command == "write") {
             std::string name, physical;
             input >> name >> physical;
@@ -3403,6 +3531,296 @@ private:
                  : "；watch 使用事件驱动 DAQ，DTO 布局按从站取证自动选择。"));
         Say("DAQ 只支持唯一 FIXED_EVENT_LIST 的 MEASUREMENT；运行中禁止 "
             "read/write 和修改观测集合。stop + Enter 停止。");
+        Say("录制（仅 DAQ 模式）：record start <path> 采样中开始 MCAP 录制"
+            "（路径原样、不覆盖已存在文件、队满丢最旧帧）| record stop 停止并"
+            "报告统计 | record status 查看录制状态。");
+    }
+
+    /**
+     * @brief `record start|stop|status` 命令分发（设计 §5）。
+     * @param input 已读走命令名的输入流。
+     * @details 仅 DAQ 模式支持；start 另需 DAQ 正在运行。
+     */
+    void RecordCommand(std::istringstream& input) {
+        std::string sub;
+        input >> sub;
+        if (sub == "start") {
+            std::string path;
+            input >> path;
+            RecordStart(path);
+        } else if (sub == "stop") {
+            RecordStop();
+        } else if (sub == "status") {
+            RecordStatus();
+        } else {
+            Say("用法：record start <path> | record stop | record status"
+                "（需 DAQ 模式且采样中；路径原样、不覆盖已存在文件）。");
+        }
+    }
+
+    /**
+     * @brief `record start <path>`：构建录制描述并打开 MCAP 录制器。
+     * @param path 目标 .mcap 路径（相对 cwd 原样使用；不建目录、不补扩展名）。
+     * @details 前置：DAQ 模式且 DAQ 运行中；重复 start 拒绝。变量元数据由
+     *          watched_ 逐个 database_.Find + ResolveDaqEventCandidate +
+     *          events_ 匹配解析（设计 §4.2）；任一变量解析失败则整体中止
+     *          （fail-closed，不允许缺元数据录制）。
+     */
+    void RecordStart(const std::string& path) {
+        if (options_.mode != "daq") {
+            Say("record 仅支持 DAQ 模式（当前 mode=" + options_.mode + "）。");
+            return;
+        }
+        if (!DaqRunning()) {
+            Say("DAQ 未在运行；请先 watch 开始采样，再 record start。");
+            return;
+        }
+        if (path.empty()) {
+            Say("用法：record start <path>（路径原样、不覆盖已存在文件）。");
+            return;
+        }
+        {
+            std::lock_guard lock(recorder_mutex_);
+            if (recorder_) {
+                Say("已在录制：" + recorder_path_ +
+                    "；请先 record stop 停止当前录制。");
+                return;
+            }
+        }
+        std::vector<std::string> names;
+        {
+            std::lock_guard lock(watched_mutex_);
+            names = watched_;
+        }
+        if (names.empty()) {
+            Say("观测列表为空；无法构建录制元数据。");
+            return;
+        }
+        calmcar::xcp::tools::RecorderDescription description;
+        description.endpoint = CurrentEndpointDescription();
+        description.a2l_path = options_.a2l_path;
+        description.session_json = BuildSessionFactsJson();
+        // A2L 附件：读原文；失败或空则留空（录制器跳过附件，metadata 注明）。
+        if (!options_.a2l_path.empty()) {
+            std::ifstream file(options_.a2l_path, std::ios::binary);
+            if (file) {
+                std::ostringstream buffer;
+                buffer << file.rdbuf();
+                description.a2l_attachment = buffer.str();
+            }
+            if (description.a2l_attachment.empty()) {
+                Say("A2L 文件读取失败或为空；本次录制不含 A2L 附件：" +
+                    options_.a2l_path);
+            }
+        }
+        for (const auto& name : names) {
+            const auto found = database_.Find(name);
+            if (!found.HasValue()) {
+                Say(name + " | A2L 查找失败，无法构建录制元数据：" +
+                    found.ErrorInfo().message);
+                return;
+            }
+            const auto& symbol = found.Value();
+            const auto candidate =
+                calmcar::xcp::tools::ResolveDaqEventCandidate(symbol);
+            if (candidate.channels.empty()) {
+                Say(name + " | " + candidate.error);
+                return;
+            }
+            const auto event = std::find_if(
+                events_.begin(), events_.end(), [&](const auto& item) {
+                    return item.channel == candidate.channels.front();
+                });
+            if (event == events_.end()) {
+                Say(name + " | A2L 缺少对应 EVENT_CHANNEL 元数据；无法录制。");
+                return;
+            }
+            calmcar::xcp::tools::RecordedVariableMeta meta;
+            meta.name = name;
+            meta.module_name = symbol.module_name;
+            meta.description = symbol.description;
+            meta.address = symbol.xcp_address;
+            meta.address_extension = symbol.address_extension;
+            meta.data_type =
+                calmcar::xcp::tools::AsamDataTypeName(symbol.data_type);
+            meta.element_size_bytes = symbol.element_size_bytes;
+            meta.dimensions.reserve(symbol.dimensions.size());
+            for (const auto& dimension : symbol.dimensions) {
+                meta.dimensions.push_back(dimension.extent);
+            }
+            meta.byte_order =
+                symbol.byte_order == calmcar::xcp::a2l::ByteOrder::MsbFirst
+                    ? "MsbFirst"
+                    : "MsbLast";
+            meta.array_order =
+                symbol.array_order == calmcar::xcp::a2l::ArrayOrder::ColumnMajor
+                    ? "ColumnMajor"
+                    : "RowMajor";
+            meta.bit_mask = symbol.bit_mask;
+            meta.daq_bit_offset = symbol.daq_bit_offset;
+            meta.conversion_json = ConversionToJson(symbol.conversion).dump();
+            meta.ref_memory_segment = symbol.ref_memory_segment;
+            if (symbol.memory_segment.has_value()) {
+                meta.memory_segment_json =
+                    MemorySegmentToJson(*symbol.memory_segment).dump();
+            }
+            meta.have_limit = symbol.have_limit;
+            meta.lower_limit = symbol.lower_limit;
+            meta.upper_limit = symbol.upper_limit;
+            meta.event_channel = event->channel;
+            // 事件元数据（设计 §4.1）：填 Channel.metadata 事件归组字段。
+            calmcar::xcp::tools::RecordedEventMeta event_meta;
+            event_meta.name = event->name;
+            event_meta.short_name = event->short_name;
+            event_meta.type = event->type;
+            event_meta.max_daq_list = event->max_daq_list;
+            event_meta.time_cycle = event->time_cycle;
+            event_meta.time_unit = event->time_unit;
+            description.events.emplace(event->channel,
+                                         std::move(event_meta));
+            description.variables.emplace(name, std::move(meta));
+        }
+        auto recorder = std::make_shared<calmcar::xcp::tools::McapRecorder>();
+        std::string error;
+        if (!recorder->Open(path, description, error)) {
+            Say("录制开始失败：" + error);
+            return;
+        }
+        {
+            std::lock_guard lock(recorder_mutex_);
+            recorder_ = std::move(recorder);
+            recorder_path_ = path;
+        }
+        recorder_pushed_.store(0U, std::memory_order_relaxed);
+        Say("录制已开始：" + path);
+    }
+
+    /**
+     * @brief `record stop`：停止录制并报告统计。
+     * @details 未在录制则提示；锁内取走并 reset，锁外 Stop（排空队列、写
+     *          summary/footer）后报告写入/丢弃/通道数/错误。
+     */
+    void RecordStop() {
+        std::shared_ptr<calmcar::xcp::tools::McapRecorder> recorder;
+        std::string path;
+        {
+            std::lock_guard lock(recorder_mutex_);
+            recorder = std::move(recorder_);
+            path = std::move(recorder_path_);
+        }
+        if (!recorder) {
+            Say("当前未在录制；无需停止。");
+            return;
+        }
+        SayRecorderStats(path, recorder->Stop());
+    }
+
+    /**
+     * @brief `record status`：报告录制状态、路径与实时统计。
+     * @details 写入/丢弃/通道统计在 Stop 时才最终确定（录制器接口 §3.2）；
+     *          此处报告主侧已交接帧数。若已因写盘错误停止，提示用 record stop
+     *          收尾并查看错误。
+     */
+    void RecordStatus() {
+        std::shared_ptr<calmcar::xcp::tools::McapRecorder> recorder;
+        std::string path;
+        {
+            std::lock_guard lock(recorder_mutex_);
+            recorder = recorder_;
+            path = recorder_path_;
+        }
+        if (!recorder) {
+            Say("当前未在录制（DAQ 模式下 watch 后可 record start <path>）。");
+            return;
+        }
+        const auto pushed = recorder_pushed_.load(std::memory_order_relaxed);
+        if (recorder->Running()) {
+            Say("录制中：" + path + " | 已推送 " + std::to_string(pushed) +
+                " 帧（写入/丢弃/通道统计在 record stop 时报告）。");
+        } else {
+            Say("录制已因写盘错误停止：" + path + " | 已推送 " +
+                std::to_string(pushed) +
+                " 帧；请输入 record stop 收尾并查看错误。");
+        }
+    }
+
+    /**
+     * @brief 按固定格式报告录制统计（record stop 与自动收尾共用）。
+     * @param path 录制目标路径。
+     * @param stats 录制器 Stop 返回的统计。
+     */
+    void SayRecorderStats(
+        const std::string& path,
+        const calmcar::xcp::tools::RecorderStats& stats) const {
+        std::string text = "录制已停止：" + path + " | 写入 " +
+                           std::to_string(stats.frames_written) + " 帧，丢弃 " +
+                           std::to_string(stats.frames_dropped) + " 帧，通道 " +
+                           std::to_string(stats.channels_created) + " 个";
+        if (!stats.last_error.empty()) {
+            text += " | 写盘错误：" + stats.last_error;
+        }
+        Say(text);
+    }
+
+    /**
+     * @brief 采集会话/运行时 profile 事实 JSON（设计 §5 record start）。
+     * @return JSON 文本：CONNECT 协商事实 + DAQ 处理器/分辨率原码事实。
+     * @details CONNECT 事实取缓存 GetSessionParameters()（不发包）；
+     *          GET_DAQ_PROCESSOR_INFO/GET_DAQ_RESOLUTION_INFO 为只读查询
+     *          （DAQ 运行中安全，与 __probe__ 同惯例）；查询失败或不支持时
+     *          对应段为 null——只记事实，不猜测。
+     */
+    [[nodiscard]] std::string BuildSessionFactsJson() const {
+        nlohmann::json facts;
+        const auto session = controller_->Master().GetSessionParameters();
+        facts["max_dto"] = session.connect.max_dto;
+        facts["max_cto"] = session.connect.max_cto;
+        facts["address_granularity"] =
+            static_cast<unsigned>(session.connect.address_granularity);
+        facts["byte_order"] =
+            session.connect.byte_order == calmcar::xcp::ByteOrder::Motorola
+                ? "Motorola"
+                : "Intel";
+        nlohmann::json processor = nullptr;
+        try {
+            const auto info = controller_->Master().QueryDaqProcessorInfo();
+            if (info.has_value()) {
+                processor = nlohmann::json{
+                    {"properties", info->properties},
+                    {"max_daq", info->max_daq},
+                    {"max_event_channel", info->max_event_channel},
+                    {"min_daq", info->min_daq},
+                    {"key_byte",
+                     {{"raw", info->key_byte.raw},
+                      {"optimisation_type", info->key_byte.optimisation_type},
+                      {"address_extension_mode",
+                       info->key_byte.address_extension_mode},
+                      {"identification_field_type",
+                       info->key_byte.identification_field_type}}}};
+            }
+        } catch (const std::exception&) {
+            // 只读查询失败不阻塞录制：对应段保持 null。
+        }
+        facts["daq_processor"] = processor;
+        nlohmann::json resolution = nullptr;
+        try {
+            const auto info = controller_->Master().QueryDaqResolutionInfo();
+            if (info.has_value()) {
+                resolution = nlohmann::json{
+                    {"granularity_daq", info->granularity_daq},
+                    {"max_odt_entry_size_daq", info->max_odt_entry_size_daq},
+                    {"timestamp_ticks", info->timestamp_ticks},
+                    {"timestamp_mode",
+                     {{"raw", info->timestamp_mode.raw},
+                      {"fixed", info->timestamp_mode.fixed},
+                      {"size_code", info->timestamp_mode.size_code},
+                      {"unit_code", info->timestamp_mode.unit_code}}}};
+            }
+        } catch (const std::exception&) {
+            // 同上：只读查询失败只影响元数据完整度。
+        }
+        facts["daq_resolution"] = resolution;
+        return facts.dump();
     }
 
     void List(const std::string& pattern) {
@@ -4737,8 +5155,21 @@ private:
                 frame_output_stop_ = false;
             }
             frame_output_thread_ = std::thread([this] { FrameOutputLoop(); });
-            controller_->Session().Start(
-                [this](const MeasurementFrame& frame) { EnqueueFrame(frame); });
+            controller_->Session().Start([this](const MeasurementFrame& frame) {
+                EnqueueFrame(frame);
+                // 录制独立于 UI 的 256 帧有损队列（设计 §3.4）：锁内取
+                // shared_ptr 副本、锁外 Push；Stop 后的迟到 Push 被录制器
+                // running_ 标志忽略，无悬垂访问。
+                std::shared_ptr<calmcar::xcp::tools::McapRecorder> recorder;
+                {
+                    std::lock_guard lock(recorder_mutex_);
+                    recorder = recorder_;
+                }
+                if (recorder) {
+                    recorder->Push(frame);
+                    recorder_pushed_.fetch_add(1U, std::memory_order_relaxed);
+                }
+            });
             daq_running_.store(true);
             Say("DAQ 已启动；输入 stop + Enter 停止。");
         } catch (const std::exception& e) {
@@ -4855,6 +5286,19 @@ private:
                 }
             }
             StopFrameOutput();
+            // 录制收尾（设计 §3.4）：锁内取走并 reset，锁外 Stop（排空
+            // 队列、写 footer）并报告统计；disconnect/reconnect/异常断连
+            // 与析构都经此路径，自动覆盖。
+            std::shared_ptr<calmcar::xcp::tools::McapRecorder> recorder;
+            std::string record_path;
+            {
+                std::lock_guard lock(recorder_mutex_);
+                recorder = std::move(recorder_);
+                record_path = std::move(recorder_path_);
+            }
+            if (recorder) {
+                SayRecorderStats(record_path, recorder->Stop());
+            }
             if (was_running) MarkObservationsStopped();
             return;
         }
@@ -4948,6 +5392,20 @@ private:
     bool frame_output_stop_{true};
     std::thread frame_output_thread_;
     std::vector<std::string> watched_;
+
+    /**
+     * @brief MCAP 录制器（设计 §3.4）；仅录制期间非空。
+     * @details 命令线程创建/销毁；DAQ worker 回调在 recorder_mutex_ 锁内取
+     *          shared_ptr 副本、锁外 Push，Stop 与 Push 互不阻塞；Stop 后的
+     *          迟到 Push 被录制器 running_ 标志忽略，无悬垂访问。
+     */
+    std::shared_ptr<calmcar::xcp::tools::McapRecorder> recorder_;
+    /** @brief 保护 recorder_/recorder_path_（独立于 watched_mutex_）。 */
+    std::mutex recorder_mutex_;
+    /** @brief 录制目标路径（recorder_mutex_ 保护；status/stop 显示用）。 */
+    std::string recorder_path_;
+    /** @brief 已推送给录制器的帧数（DAQ worker 递增，status 实时统计）。 */
+    std::atomic<std::uint64_t> recorder_pushed_{0U};
     /**
      * @brief 已登记的标定对象规范名（`模块::名字`）。
      * @details 与 `watched_` 并列，但语义完全不同：`watched_` 是会进入采样

@@ -14,6 +14,8 @@ ctest --test-dir build -C Release --output-on-failure
 
 用 `-DLIBXCP_BUILD_TOOLS=OFF` 可关闭该工具（默认值）。该选项独立于 `LIBXCP_BUILD_EXAMPLES`，且不会启用 XCPlite。启用工具时，CMake 会通过 FetchContent 拉取固定在某个提交上的 FTXUI v7.0.3；它不是子模块，也不存放在 `thirdparty/` 下。离线构建时，请把 CMake 的标准变量 `FETCHCONTENT_SOURCE_DIR_FTXUI` 设为一份匹配的本地检出。工具目标会把 A2L 桥接运行时库复制到可执行文件旁边。项目自有的 `thirdparty/a2l-sdk` 集成显式链接 Boost.Locale，并用它格式化 A2L 日志时间戳；需提供用同一编译器 ABI 构建的 Boost 包。
 
+启用工具或测试（`LIBXCP_BUILD_TOOLS` / `LIBXCP_BUILD_TESTS` 任一为 ON）时，CMake 还会经 FetchContent 以 URL tarball + SHA256 校验拉取 foxglove/mcap C++ v2.2.0（纯头文件；非 submodule，也不存放在 `thirdparty/`）。同时定义 `MCAP_COMPRESSION_NO_LZ4` 与 `MCAP_COMPRESSION_NO_ZSTD` 后零第三方依赖、录制与转换均不压缩。mcap 只供 `xcp_master` 的 DAQ 录制、`xcp_mcap_export` 转换工具与对应单元测试使用，`libxcp` 主库不链接 mcap。离线构建时，请把 CMake 的标准变量 `FETCHCONTENT_SOURCE_DIR_MCAP` 设为一份本地解压的 mcap 源码目录（需含 `cpp/mcap/include`）。
+
 ## 运行
 
 ```text
@@ -114,7 +116,35 @@ TCP `auto` 通过真实线路证据确定线路 profile：它先按 A2L 的 TL �
 - `calunmark <module::name>`：从标定名单中移除一个符号。
 - `callist`：显示标定名单及每个符号的写支持状态。
 - `save [path]`：写出前面描述的工程文件。
+- `record start <path>`：DAQ 采样运行中开始 MCAP 录制（路径原样、不覆盖已存在文件、队满丢最旧帧）；详见下文「MCAP 录制与 Foxglove 转换」。
+- `record stop`：停止录制、排空队列并报告写入/丢弃/通道统计。
+- `record status`：查看录制状态、路径与已推送帧数。
 - `help`、`quit`。
+
+## MCAP 录制与 Foxglove 转换
+
+DAQ 模式下可用 `record` 命令把 event channel 的观测数据（一个 event = 一组 A2L 定义的可观测变量）异步落盘为自描述 `.mcap` 文件。录制由独立线程完成，经有界队列（默认 4096 帧）与 DAQ 解码交接：入队非阻塞、不做磁盘 I/O；**队列满时丢弃最旧帧并计入丢弃统计（有损录制）**，磁盘慢不会阻塞 DAQ 解码。该队列独立于界面预览队列，互不影响。
+
+- `record start <path>`：仅在 `--mode daq` 且 `watch` 已开始采样时可用。路径相对当前工作目录原样使用：不自动建目录、不补扩展名、**拒绝覆盖已存在文件**。重复 start、观测列表为空、任一变量的 A2L 元数据解析失败都会整体拒绝（fail-closed，不允许缺元数据录制）。A2L 原文读取失败或为空时跳过附件并提示。
+- `record stop`：停止录制线程、排空队列、写 summary/footer 收尾，并报告统计（写入/丢弃帧数、通道数、写盘错误）。未在录制时仅提示。
+- `record status`：报告录制状态、路径与主侧已推送帧数；写入/丢弃/通道统计在 stop 时最终确定。若已因写盘错误自动停止，会提示用 `record stop` 收尾并查看错误。
+- `stop`、`disconnect`、`reconnect`、`quit` 都会自动安全收尾进行中的录制（正常写 footer）并报告统计。写盘错误时录制自动停止并截断文件（不写 footer），错误文本经 status/stop 上报。
+
+录制文件内容（每条样本三者全保存）：
+
+- **ECU 内存原始字节(raw) + 换算后物理值 + A2L 内存元数据**。消息体为自定义紧凑二进制编码 `xcp-daq-frame`（布局版本 `xcp-daq-frame/1`，小端）：帧头含 DAQ list/ODT/时间戳/计数器等，逐变量保存标志位、raw 字节、物理值与错误文本；invalid 样本也保留 raw。
+- 每个 ODT 一个 channel（首帧惰性注册；从未触发的 ODT 不产生 channel），topic 形如 `event/3/daq/0/odt/1`；Channel.metadata 携带 `event_channel`/`daq_list`/`odt` 及事件名/短名/类型/周期/时间单位/最大 DAQ 列表数等 A2L 事件元数据。
+- 每 channel 一个 JSON Schema：`variables[]` 的顺序即解码键序，逐变量记录地址（ECU_ADDRESS 原值，不乘地址粒度）、地址扩展、数据类型、元素宽度、字节序、维度、位掩码、换算方法（含单位）、内存段与物理上下限，可离线重新换算。
+- 文件级 `Metadata`（名为 `xcp_master.recording`）记录工具、创建时间、端点、A2L 路径、会话事实（max_dto/地址粒度/字节序/DAQ 处理器与分辨率，查询失败为 null）与观测名单；A2L 原文作为 `Attachment` 一并保存（读取失败则跳过并在 metadata 注明）。
+- MCAP profile 为 `xcp`，不压缩，完整 summary/index；消息 logTime/publishTime 为主机接收墙钟（纳秒），XCP 单调时间戳保存在消息体内；sequence 每 channel 独立递增。
+
+录制原件是自定义二进制编码，Foxglove 无法直接解码。用独立转换工具 `xcp_mcap_export`（源码在 `tools/mcap_export/`，随 `LIBXCP_BUILD_TOOLS=ON` 构建）转成 Foxglove 可直接识别的 JSON 编码 MCAP（仅物理值，精简输出）：
+
+```powershell
+xcp_mcap_export recording.mcap recording_foxglove.mcap
+```
+
+转换输出为扁平 JSON 物理值，Schema 的 `type` 为单一字符串（`number`/`boolean`/`string`/`array`），适配 Foxglove；invalid 输出 `null`，Schema 不声明 `null`。JS Number 只能精确表示绝对值不超过 2^53 的整数。转换工具用法、Foxglove 打开/Plot 路径示例与精度限制见 [tools/mcap_export/README.md](../mcap_export/README.md)。
 
 ## 界面布局与键盘
 

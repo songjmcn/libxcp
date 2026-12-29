@@ -72,7 +72,7 @@ libxcp 是一个 **XCP 主站（Master）侧**的 C++20 库。它把“XCP 协�
 - `libxcp` 是核心静态库，依赖格式化（`libxcp::format`）、线程库和平台 socket/文件适配；可选日志实现不改变协议层的可见行为。
 - `libxcp_a2l` 是唯一 A2L 动态库，内部吞入桥接层（`libxcp_a2lbridge`，OBJECT）、适配层（`libxcp_measurement_adapter`，OBJECT）、上游 a2llib 与 Boost；对外提供 `A2lBridge`、数据库快照、DAQ 布局与测量适配器。
 - 适配层把 A2L 数据库接到核心的 `IMeasurementDatabase` 窄接口，只 PRIVATE 引核心公开头，不链接核心库。
-- `xcp_master`、示例和测试是可执行目标；它们由 CMake 选项按需构建。测试还会额外拉入 GoogleTest。
+- `xcp_master`、`xcp_mcap_export`、示例和测试是可执行目标；它们由 CMake 选项按需构建。测试还会额外拉入 GoogleTest。MCAP 录制/转换依赖 `mcap::headers`（FetchContent URL tarball，纯头文件），**只链接进工具与测试，不链接进 `libxcp` 主库**。
 - 只有 `libxcp_a2l`（`libxcp::a2l`）在运行时需要与可执行文件放在一起；测试/示例以 POST_BUILD 复制 `$<TARGET_FILE:libxcp::a2l>`。
 
 ## 架构边界与判断

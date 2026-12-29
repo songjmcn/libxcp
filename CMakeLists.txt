@@ -530,6 +530,35 @@ if(LIBXCP_BUILD_XCPLITE_SLAVE)
 endif()
 
 # ----------------------------------------------------------------------------
+# MCAP 录制格式依赖（foxglove/mcap C++ v2.2.0，纯头文件）
+#
+# 仅供 tools/xcp_master 的 DAQ 录制、tools/mcap_export 转换工具及对应单元测试
+# 使用；不合入 libxcp 主库（libxcp 目标本身不链接 mcap）。上游仓库根无
+# CMakeLists.txt，FetchContent 只下载解压，不触发任何上游构建。
+# 测试默认开、工具默认关，单元测试需要 mcap 头，故门控为两者任一。
+#
+# 同时定义 MCAP_COMPRESSION_NO_LZ4 / MCAP_COMPRESSION_NO_ZSTD 后压缩分支被
+# 裁剪，零第三方依赖（录制与转换均采用不压缩）。URL tarball + SHA256 固定
+# 版本与上方 fmt/glog 先例一致；离线构建可用 FETCHCONTENT_SOURCE_DIR_MCAP
+# 指向预先解压的源码目录。
+# 设计：code-plan/xcp_master_MCAP录制与Foxglove转换_设计.md §2。
+# ----------------------------------------------------------------------------
+if(LIBXCP_BUILD_TOOLS OR LIBXCP_BUILD_TESTS)
+  include(FetchContent)
+  FetchContent_Declare(mcap
+    URL https://github.com/foxglove/mcap/archive/refs/tags/releases/cpp/v2.2.0.tar.gz
+    URL_HASH SHA256=68d9b81b1c0454b139d1e7adaa572d415525edc6ee9c57c7bae2dd4eaa4a42b0
+    ${LIBXCP_DOWNLOAD_EXTRACT_TIMESTAMP_ARGS})
+  FetchContent_MakeAvailable(mcap)
+  # 纯头 INTERFACE 目标：只传播 include 路径与压缩裁剪宏，不产生链接产物。
+  add_library(mcap_headers INTERFACE)
+  add_library(mcap::headers ALIAS mcap_headers)
+  target_include_directories(mcap_headers INTERFACE ${mcap_SOURCE_DIR}/cpp/mcap/include)
+  target_compile_definitions(mcap_headers INTERFACE
+    MCAP_COMPRESSION_NO_LZ4 MCAP_COMPRESSION_NO_ZSTD)
+endif()
+
+# ----------------------------------------------------------------------------
 # 独立工具（LIBXCP_BUILD_TOOLS 不联动 EXAMPLES / XCPlite）
 # 工具目标先定义，测试可在两门同时开启时对其做 CLI 冒烟验证。
 # ----------------------------------------------------------------------------
